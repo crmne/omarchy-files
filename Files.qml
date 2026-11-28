@@ -27,7 +27,7 @@ Item {
   readonly property int indexMaxAge: 60
 
   readonly property string supportHelper: decodeURIComponent(String(Qt.resolvedUrl("bin/files-support")).replace(/^file:\/\//, ""))
-  property var preferences: ({root: Quickshell.env("HOME"), excludes: ["go", "Android"], shortcut: "SUPER + CTRL + ALT + SPACE", preview: true})
+  property var preferences: ({root: Quickshell.env("HOME"), excludes: ["go", "Android"], shortcut: "SUPER + CTRL + ALT + SPACE", preview: true, include: []})
   property bool settingsVisible: false
   property bool demoRoot: false
   readonly property bool showPreview: preferences.preview && !settingsVisible && panel.width >= Style.space(900)
@@ -36,7 +36,7 @@ Item {
     flip.start()
   }
   function applyPreferences(value) {
-    var searchChanged = preferences.root !== value.root || JSON.stringify(preferences.excludes) !== JSON.stringify(value.excludes)
+    var searchChanged = preferences.root !== value.root || JSON.stringify(preferences.excludes) !== JSON.stringify(value.excludes) || JSON.stringify(preferences.include) !== JSON.stringify(value.include)
     preferences = value
     if (searchChanged && opened && !demoRoot) {
       home = value.root
@@ -256,9 +256,14 @@ Item {
 
   // --------------------------------------------------------------- search
 
+  // The saved search settings, as the helper reads them.
+  function searchEnvironment() {
+    return {CRMNE_FILES_EXCLUDES: root.preferences.excludes.join("\n"), CRMNE_FILES_INCLUDE: root.preferences.include.join("\n")}
+  }
+
   function refreshIndex() {
     if (indexProc.running) return
-    indexProc.environment = {CRMNE_FILES_EXCLUDES: root.preferences.excludes.join("\n")}
+    indexProc.environment = root.searchEnvironment()
     indexProc.command = [root.helper, "--root", root.home, "index", String(root.indexMaxAge)]
     indexProc.running = true
   }
@@ -276,7 +281,8 @@ Item {
   function runSearch() {
     root.searchSerial += 1
     root.wantedSearch = Model.searchCommand(root.helper, root.home, root.query, root.scope, root.userHome)
-    root.wantedSearch.environment.CRMNE_FILES_EXCLUDES = root.preferences.excludes.join("\n")
+    var settings = root.searchEnvironment()
+    for (var name in settings) root.wantedSearch.environment[name] = settings[name]
     // A search still running belongs to an older query: stop it, and its exit
     // starts this one.
     if (searchProc.running) searchProc.running = false
@@ -863,7 +869,7 @@ Item {
         onSaved: function(value) { root.applyPreferences(value) }
         onRebuild: {
           if (indexProc.running) indexProc.running = false
-          indexProc.environment = {CRMNE_FILES_EXCLUDES: root.preferences.excludes.join("\n")}
+          indexProc.environment = root.searchEnvironment()
           indexProc.command = [root.helper, "--root", root.home, "index", "0"]
           indexProc.running = true
         }

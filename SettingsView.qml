@@ -9,12 +9,13 @@ import "ui" as Fields
 FocusScope {
   id: root
   property string fontFamily: Style.font.menuFamily
-  property var preferences: ({root: Quickshell.env("HOME"), excludes: ["go", "Android"], shortcut: "SUPER + CTRL + ALT + SPACE", preview: true})
+  property var preferences: ({root: Quickshell.env("HOME"), excludes: ["go", "Android"], shortcut: "SUPER + CTRL + ALT + SPACE", preview: true, include: []})
   property string helper: ""
   property string message: ""
   readonly property bool saving: writer.running
   property bool applyShortcut: false
   property bool previewEnabled: true
+  property var includeValues: []
   signal back()
   signal saved(var preferences)
   signal rebuild()
@@ -24,13 +25,14 @@ FocusScope {
     shortcut.text = preferences.shortcut
     applyShortcut = false
     previewEnabled = preferences.preview
+    includeValues = preferences.include
     message = ""
     folder.forceActiveFocus()
   }
   Keys.onEscapePressed: root.back()
   function save() {
     if (writer.running) return
-    var payload = {root: folder.text, excludes: excludes.text.split(",").map(function(x) { return x.trim() }).filter(function(x) { return x.length }), shortcut: shortcut.text, preview: previewEnabled, applyShortcut: applyShortcut}
+    var payload = {root: folder.text, excludes: excludes.text.split(",").map(function(x) { return x.trim() }).filter(function(x) { return x.length }), shortcut: shortcut.text, preview: previewEnabled, include: includeValues, applyShortcut: applyShortcut}
     writer.payload = JSON.stringify(payload)
     writer.running = true
   }
@@ -70,6 +72,22 @@ FocusScope {
       Fields.KeyField { font.family: root.fontFamily; id: folder; objectName: "searchLocation"; width: parent.width; maximumLength: 2048 }
       Text { font.family: root.fontFamily; text: "Excluded folder names or patterns (comma separated)"; color: Commons.Color.menu.text; font.pixelSize: Style.font.body }
       Fields.KeyField { font.family: root.fontFamily; id: excludes; objectName: "excludedFolders"; width: parent.width; maximumLength: 4096 }
+      Text { font.family: root.fontFamily; text: "Include hidden files"; color: Commons.Color.menu.text; font.pixelSize: Style.font.body }
+      MultiSelect {
+        objectName: "includeHidden"
+        fontFamily: root.fontFamily
+        width: parent.width
+        showLabel: false
+        foreground: Commons.Color.menu.text
+        noSelectionText: "None"
+        values: root.includeValues
+        options: [
+          {value: "hidden", label: "Hidden files", description: "Names starting with a dot, such as ~/.config. Makes the index much larger."},
+          {value: "gitignored", label: "Git-ignored files", description: "Files a .gitignore excludes, such as build output."},
+          {value: "symlinks", label: "Symbolic links", description: "Links to other files and folders."}
+        ]
+        onChanged: function(values) { root.includeValues = values }
+      }
       Text { font.family: root.fontFamily; text: "Opening shortcut"; color: Commons.Color.menu.text; font.pixelSize: Style.font.body }
       Fields.KeyField { font.family: root.fontFamily; id: shortcut; objectName: "openingShortcut"; width: parent.width; maximumLength: 100 }
       Toggle { fontFamily: root.fontFamily; width: parent.width; label: "Apply shortcut to Hyprland"; checked: root.applyShortcut; onClicked: root.applyShortcut = !root.applyShortcut }

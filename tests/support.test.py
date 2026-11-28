@@ -163,6 +163,13 @@ class SupportTests(unittest.TestCase):
             saved=support.save(cfg)
         self.assertEqual(saved['shortcut'],support.DEFAULT_SHORTCUT)
         self.assertEqual(support.settings_path().stat().st_mode & 0o777,0o600)
+    def test_include_is_empty_unless_saved_and_rejects_unknown_kinds(self):
+        self.assertEqual(support.validate({'root':str(self.home)})['include'],[])
+        cfg=support.defaults();cfg['root']=str(self.home);cfg['include']=['symlinks','gitignored']
+        self.assertEqual(support.save(cfg)['include'],['gitignored','symlinks'])
+        self.assertEqual(support.load()['include'],['gitignored','symlinks'])
+        for bad in [['everything'],'hidden']:
+            with self.assertRaises(ValueError): support.validate({'root':str(self.home),'include':bad})
     def test_shortcut_rejects_injection(self):
         for value in ['SUPER + SPACE"); os.execute("bad")','SUPER + SUPER + P','ALT + UNKNOWN']:
             with self.assertRaises(ValueError): support.shortcut(value)

@@ -59,7 +59,7 @@ ShellRoot {
       }
       if (phase % 6 === 1 && !shell.settled()) return
       if (phase % 6 === 2 && scene.name === "settings") {
-        files.preferences = {root: "/home/demo", excludes: ["go", "Android"], shortcut: "SUPER + CTRL + ALT + SPACE", preview: true}
+        files.preferences = {root: "/home/demo", excludes: ["go", "Android"], shortcut: "SUPER + CTRL + ALT + SPACE", preview: true, include: []}
         files.flipSettings()
       }
       if (phase % 6 === 5) shell.save(shell.findCard(files), scene.name + ".png")
