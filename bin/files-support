@@ -19,11 +19,14 @@ DEFAULT_SHORTCUT = 'SUPER + CTRL + ALT + SPACE'
 COMMAND = 'omarchy-shell shell toggle crmne.files'
 INCLUDE = 'dofile(os.getenv("HOME") .. "/.config/hypr/crmne-files.lua")'
 
+# What the index can include beyond plain files and folders, in saved order.
+INCLUDE_KINDS = ('hidden', 'gitignored', 'symlinks')
+
 def settings_path():
     return Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config'))) / 'crmne-files/settings.json'
 
 def defaults():
-    return dict(root=str(Path.home()), excludes=['go', 'Android'], shortcut=DEFAULT_SHORTCUT, preview=True)
+    return dict(root=str(Path.home()), excludes=['go', 'Android'], shortcut=DEFAULT_SHORTCUT, preview=True, include=[])
 
 def load():
     p = settings_path()
@@ -51,7 +54,11 @@ def validate(data):
         raise ValueError('Use at most 64 excluded folder names or patterns.')
     if any(not isinstance(x, str) or not x or len(x) > 256 or any(ord(c) < 32 for c in x) for x in excludes):
         raise ValueError('Each exclusion must be a nonempty single-line name or pattern.')
-    return dict(root=root, excludes=excludes, shortcut=shortcut(data.get('shortcut', DEFAULT_SHORTCUT)), preview=bool(data.get('preview', True)))
+    include = data.get('include', [])
+    if not isinstance(include, list) or any(x not in INCLUDE_KINDS for x in include):
+        raise ValueError('Include can only list ' + ', '.join(INCLUDE_KINDS) + '.')
+    include = [x for x in INCLUDE_KINDS if x in include]
+    return dict(root=root, excludes=excludes, shortcut=shortcut(data.get('shortcut', DEFAULT_SHORTCUT)), preview=bool(data.get('preview', True)), include=include)
 
 def atomic_write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
