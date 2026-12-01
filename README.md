@@ -8,9 +8,9 @@ every result has an actions panel: open it, open it with another app, show it
 in Files, copy it, share it, or move it to the Trash. It looks and moves like
 the Omarchy menu, because it is built from the same pieces.
 
-![Files for Omarchy: search results and a Neovim-themed code preview](preview.png)
+![Files for Omarchy open over the desktop, searching synthetic files for "tide", with a Neovim-highlighted code preview](preview.png)
 
-Screenshots show the actual overlay searching synthetic files. The marketplace image shows code highlighted by Neovim using the configured theme, over Omarchy's ristretto wallpaper.
+Screenshots show the actual overlay searching synthetic files. The marketplace image and every screenshot come from `tools/render-preview`, which opens the overlay on a fictional home folder in Omarchy's nord theme, with code highlighted by Neovim in the theme's colors.
 
 Code, PDFs, images, documents, archives and media can be previewed beside your
 results. Code uses your configured Neovim theme and the system font. Audio plays
@@ -51,7 +51,7 @@ only when requested; video previews show seekable frames.
 
 ### Open With
 
-![The applications registered for the file type, the default first](screenshots/open-with.png)
+![The applications registered for the file type, the default first, from a sample list](screenshots/open-with.png)
 
 ### Browse folders
 

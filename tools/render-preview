@@ -1,54 +1,446 @@
-#!/usr/bin/env bash
-# Capture the real overlay with synthetic files and an isolated Omarchy theme.
-set -euo pipefail
-repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-shell_dir=${OMARCHY_PATH:-/usr/share/omarchy}/shell
-work=$(mktemp -d /tmp/files-preview.XXXXXX)
-trap 'rm -rf -- "$work"' EXIT
-files_demo="$work/demo"
-files_user="$work/user"
-mkdir -p "$files_demo/Projects" "$files_demo/Documents" "$files_demo/Music"
-FILES_DEMO="$files_demo" /usr/bin/python3 - <<'PY'
+#!/usr/bin/env python3
+"""Render the README and marketplace images from the real Files overlay.
+
+tools/preview/shell.qml opens the real overlay over a made-up desktop (a
+stock theme's wallpaper under a stand-in for the Omarchy bar) and grabs it.
+The overlay searches a fictional home folder built here in a throwaway
+directory, so no file, folder or path from this computer reaches the
+images. Each run uses a stock Omarchy theme, generated with Omarchy's own
+templates into a throwaway HOME, never the theme in use here; the font
+settings still come from ~/.config, and code is highlighted by Neovim
+with a theme package that is already installed (nothing is downloaded).
+
+Quickshell is scaled to draw at exactly 2x device pixels and the windows
+are grabbed directly, so nothing is resampled. It needs a running Wayland
+session: the desktop and the overlay are layer surfaces, on screen for a
+few seconds, and neither takes the keyboard.
+
+    preview.png                     the overlay searching over a desktop,
+                                    with a code preview, under a title. The
+                                    marketplace card shows only a band from
+                                    the middle, about 2.7 times as wide as
+                                    it is tall, so the search field, the
+                                    first results and the preview sit in it.
+    screenshots/preview-code.png    the card previewing code,
+    screenshots/preview-pdf.png     a PDF page,
+    screenshots/preview-audio.png   audio,
+    screenshots/preview-settings.png  flipped to its settings,
+    screenshots/search.png          a search for "invoice",
+    screenshots/recent.png          the files changed last, nothing typed,
+    screenshots/actions.png         the actions for a PDF,
+    screenshots/open-with.png       Open With for it, listing applications
+                                    from a fixture, not those installed here,
+    screenshots/browse.png          and inside a folder.
+
+    tools/render-preview [--keep DIR]
+"""
+
+import argparse
+import json
+import math
+import os
 from pathlib import Path
-from PIL import Image, ImageDraw
-import os,wave
-root=Path(os.environ['FILES_DEMO'])
-(root/'Projects/preview.py').write_text('from pathlib import Path\n\n# Find photographs in a folder.\ndef photographs(folder: Path):\n    limit = 12\n    names = sorted(folder.glob("*.jpg"))\n    return names[:limit]\n\nfor photo in photographs(Path("Pictures")):\n    print(f"Found {photo.name}")\n')
-(root/'Projects/preview-notes.md').write_text('# File previews\n\nCode, PDFs, images, documents and media.\n')
-(root/'Projects/preview-settings.json').write_text('{"preview": true, "font": "system"}\n')
-image=Image.new('RGB',(600,400),'#efb875');draw=ImageDraw.Draw(image)
-draw.ellipse((420,45,530,155),fill='#fff1ba')
-draw.polygon([(0,330),(200,150),(400,330)],fill='#596778')
-draw.polygon([(150,400),(400,210),(600,400)],fill='#34475c')
-image.save(root/'Documents/preview.pdf',save_all=True,append_images=[Image.new('RGB',(600,400),'#7fbcac')])
-image.save(root/'Documents/preview.jpg')
-with wave.open(str(root/'Music/preview.wav'),'wb') as f:
-    f.setnchannels(1);f.setsampwidth(2);f.setframerate(8000);f.writeframes(b'\0\0'*16000)
-for p in root.rglob('*'):
-    os.utime(p,(1792404000,1792404000))
-os.utime(root/'Projects/preview.py',(1792404060,1792404060))
-PY
-files_theme="$files_user/.local/state/omarchy/current/next-theme"
-mkdir -p "$files_theme" "$files_user/.config/nvim/lua/plugins" "$files_user/.local/share/nvim/lazy"
-cp "${OMARCHY_PATH:-/usr/share/omarchy}/themes/ristretto/colors.toml" "$files_theme/colors.toml"
-HOME="$files_user" XDG_CONFIG_HOME="$files_user/.config" omarchy-theme-set-templates >/dev/null
-cp -r "$files_theme" "$files_theme/../theme"
-cp "$files_theme/neovim.lua" "$files_user/.config/nvim/lua/plugins/theme.lua"
-# Theme code is already installed, never downloaded by this capture tool.
-files_aether="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/aether"
-[[ -d "$files_aether" ]] || { echo 'Install the Omarchy Aether Neovim theme before capturing.' >&2; exit 1; }
-ln -s "$files_aether" "$files_user/.local/share/nvim/lazy/aether"
-ln -s "$shell_dir/Commons" "$work/Commons"
-ln -s "$shell_dir/Ui" "$work/Ui"
-ln -s "$repo" "$work/plugin"
-cp "$repo/tools/preview/shell.qml" "$work/shell.qml"
-mkdir -p "$work/out" "$work/cache"
-HOME="$files_user" XDG_CONFIG_HOME="$files_user/.config" XDG_DATA_HOME="$files_user/.local/share" XDG_CACHE_HOME="$work/cache" \
- FILES_PREVIEW_OUT="$work/out" FILES_PREVIEW_HOME="$files_demo" \
- timeout 45 quickshell -p "$work" --no-color >"$work/log" 2>&1 || { cat "$work/log"; exit 1; }
-if rg 'TypeError|ReferenceError|SyntaxError|Failed to load configuration' "$work/log"; then exit 1; fi
-for name in code pdf audio settings; do
- [[ -s "$work/out/$name.png" ]] || { cat "$work/log"; exit 1; }
- cp "$work/out/$name.png" "$repo/screenshots/preview-$name.png"
-done
-/usr/bin/python3 "$repo/tools/render-preview-card.py" "$work/out"
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+
+ROOT = Path(__file__).resolve().parent.parent
+OMARCHY = Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"))
+SHELL = OMARCHY / "shell"
+THEMES = OMARCHY / "themes"
+REAL_HOME = Path.home()
+
+THEME, WALLPAPER = "nord", "1-city-view.webp"
+# The stock nord theme asks Neovim for nordfox from nightfox.nvim. When that
+# package is not installed, use nord.nvim, the same palette, rather than
+# download anything.
+NVIM_FALLBACK = 'return { { "shaunsingh/nord.nvim" }, { "LazyVim/LazyVim", opts = { colorscheme = "nord" } } }\n'
+SCALE = 2
+# The image's desktop is 2380 device pixels wide; at 660 logical pixels tall
+# the whole card shows below the bar, inside the image.
+SCREEN = (2380 // SCALE, 660)
+SHOTS = ["desktop:tide", "code:recipe.rb", "pdf:tide-chart", "audio:tide-pool", "settings:-",
+         "search:invoice", "recent:-", "actions:tide-chart", "open-with:tide-chart", "browse:@Projects/tide-tables"]
+EXTRAS = {"code": "preview-code", "pdf": "preview-pdf", "audio": "preview-audio", "settings": "preview-settings",
+          "search": "search", "recent": "recent", "actions": "actions", "open-with": "open-with", "browse": "browse"}
+# Open With lists these, from .desktop files written here, never the
+# applications installed on this computer: (desktop id, name, icon), the
+# default first. Icons come from the system icon theme.
+APPS = [
+    ("org.gnome.Papers.desktop", "Document Viewer", "org.gnome.Papers"),
+    ("chromium.desktop", "Chromium", "chromium"),
+    ("com.github.xournalpp.xournalpp.desktop", "Xournal++", "com.github.xournalpp.xournalpp"),
+    ("libreoffice-draw.desktop", "LibreOffice Draw", "libreoffice-draw"),
+    ("org.inkscape.Inkscape.desktop", "Inkscape", "org.inkscape.Inkscape"),
+]
+
+TIDES_PY = '''"""Predict the tide at Gull Point."""
+from dataclasses import dataclass
+from math import cos, pi
+
+
+@dataclass
+class Constituent:
+    name: str
+    amplitude: float  # metres
+    period: float     # hours
+    phase: float      # radians
+
+
+HARBOUR = [
+    Constituent("M2", 1.42, 12.42, 0.6),
+    Constituent("S2", 0.48, 12.00, 1.1),
+    Constituent("K1", 0.21, 23.93, 2.4),
+]
+
+
+def height(hour: float) -> float:
+    total = 2.10  # mean sea level
+    for c in HARBOUR:
+        angle = 2 * pi * hour / c.period
+        total += c.amplitude * cos(angle - c.phase)
+    return round(total, 2)
+
+
+if __name__ == "__main__":
+    for hour in range(0, 25, 3):
+        print(f"{hour:02d}:00  {height(hour):.2f} m")
+'''
+
+RECIPE_RB = '''class Recipe < ApplicationRecord
+  has_many :ingredients, dependent: :destroy
+  has_many :steps, -> { order(:position) }
+
+  validates :title, presence: true
+  validates :serves, numericality: { greater_than: 0 }
+
+  scope :quick, -> { where(minutes: ..30) }
+
+  # Scale every ingredient for a different table.
+  def scaled_for(people)
+    factor = people.to_f / serves
+    ingredients.map { |i| i.with(amount: i.amount * factor) }
+  end
+
+  def to_s = "#{title} (serves #{serves})"
+end
+'''
+
+
+def fixture(home):
+    """A fictional home folder: projects, documents, photos and recordings."""
+    text = {
+        "Projects/tide-tables/tides.py": TIDES_PY,
+        "Projects/tide-tables/README.md": "# Tide tables\n\nHourly tide heights for Gull Point, from three harmonic constituents.\n",
+        "Projects/tide-tables/tests/test_tides.py": "from tides import height\n\n\ndef test_mean_level():\n    assert 0 < height(0) < 5\n",
+        "Projects/tide-tables/data/gull-point-2026.csv": "date,high,low\n2026-05-01,4.02,0.31\n2026-05-02,3.95,0.38\n",
+        "Projects/tide-tables/plot.py": "import matplotlib.pyplot as plt\n\nfrom tides import height\n",
+        "Projects/tide-tables/pyproject.toml": "[project]\nname = \"tide-tables\"\nversion = \"0.3.0\"\n",
+        "Projects/tide-tables/LICENSE": "MIT License\n",
+        "Projects/recipe-box/app/models/recipe.rb": RECIPE_RB,
+        "Projects/recipe-box/README.md": "# Recipe box\n\nFamily recipes, scaled to the table.\n",
+        "Documents/Sailing/tide-notes.md": "# Tide notes\n\n- Springs on the 14th, leave on the ebb.\n- Anchor north of the bar at low water.\n",
+        "Documents/Sailing/crew-list.txt": "Mara, Ilse, Tomas, Ana\n",
+        "Documents/Notes/meeting notes.md": "# Harbour committee\n\nMoorings, the slipway, the winter lift-out.\n",
+        "Downloads/ferry-timetable-winter.txt": "Departs 07:15, 09:40, 12:05, 16:30\n",
+    }
+    for rel, body in text.items():
+        (home / rel).parent.mkdir(parents=True, exist_ok=True)
+        (home / rel).write_text(body)
+
+    # Invoices, so a search finds several, in different folders.
+    for rel, title in (("Documents/Invoices/2026/2026-11 Harbor Rigging invoice.pdf", "Harbor Rigging, invoice 2026-11"),
+                       ("Documents/Invoices/2026/2026-10 North Quay Sailmakers invoice.pdf", "North Quay Sailmakers, invoice 2026-10"),
+                       ("Documents/Invoices/2026/2026-09 Marina berth invoice.pdf", "Gull Point Marina, invoice 2026-09"),
+                       ("Downloads/invoice-chandlery-0918.pdf", "Chandlery order 0918")):
+        page = Image.new("RGB", (850, 1100), "#ffffff")
+        d = ImageDraw.Draw(page)
+        d.text((70, 70), title, fill="#2e3440", font=font(30, "SemiBold"))
+        for row in range(6):
+            d.line((70, 200 + row * 60, 780, 200 + row * 60), fill="#d8dee9", width=2)
+        (home / rel).parent.mkdir(parents=True, exist_ok=True)
+        page.save(home / rel)
+    (home / "Projects/boat-ledger").mkdir(parents=True, exist_ok=True)
+    (home / "Projects/boat-ledger/invoice.py").write_text(
+        'from dataclasses import dataclass\n\n\n@dataclass\nclass Invoice:\n    supplier: str\n    total: float\n')
+
+    # A two-page tide chart and a photograph, drawn here.
+    pages = []
+    for p in range(2):
+        page = Image.new("RGB", (850, 1100), "#f7f5ef")
+        d = ImageDraw.Draw(page)
+        d.text((70, 60), f"Gull Point tide chart, May 2026, page {p + 1}", fill="#2e3440", font=font(30, "SemiBold"))
+        for day in range(4):
+            top = 150 + day * 230
+            d.text((70, top), f"May {day + 1 + p * 4}", fill="#4c566a", font=font(22))
+            d.line((70, top + 190, 780, top + 190), fill="#d8dee9", width=2)
+            points = [(70 + x, top + 110 - 70 * math.sin((x / 710) * 4 * math.pi + day * 0.5 + p)) for x in range(0, 711, 5)]
+            d.line(points, fill="#5e81ac", width=4)
+        pages.append(page)
+    (home / "Documents/Sailing").mkdir(parents=True, exist_ok=True)
+    pages[0].save(home / "Documents/Sailing/tide-chart-may.pdf", save_all=True, append_images=pages[1:])
+    (home / "Pictures/Coast").mkdir(parents=True, exist_ok=True)
+    photo = Image.new("RGB", (1200, 800), "#c9d6e3")
+    d = ImageDraw.Draw(photo)
+    d.ellipse((820, 120, 960, 260), fill="#f2e3c6")
+    d.rectangle((0, 470, 1200, 800), fill="#5e81ac")
+    d.polygon([(0, 560), (500, 500), (1200, 620), (1200, 800), (0, 800)], fill="#d8c8a8")
+    photo.save(home / "Pictures/Coast/low-tide-at-dawn.jpg", quality=90)
+
+    # Eight seconds of surf: noise that swells and falls back.
+    (home / "Music/Field recordings").mkdir(parents=True, exist_ok=True)
+    rate, seconds, seed = 8000, 8, 12345
+    frames = bytearray()
+    for i in range(rate * seconds):
+        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+        swell = 0.25 + 0.75 * max(0.0, math.sin(i / rate * 2 * math.pi / 4)) ** 2
+        frames += struct.pack("<h", int(((seed / 0x7FFFFFFF) - 0.5) * 2 * 9000 * swell))
+    with wave.open(str(home / "Music/Field recordings/tide-pool.wav"), "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(rate)
+        f.writeframes(bytes(frames))
+
+    # Fixed times: 2026-11-24 10:00 UTC, the code being searched changed last.
+    stamp = 1795514400
+    for i, p in enumerate(sorted(home.rglob("*"))):
+        os.utime(p, (stamp - i * 3600, stamp - i * 3600))
+    for rel in ("Projects/tide-tables/tides.py", "Projects/recipe-box/app/models/recipe.rb"):
+        os.utime(home / rel, (stamp + 3600, stamp + 3600))
+    # Each invoice dated in its own month, so ties sort newest first.
+    for rel, when in (("Documents/Invoices/2026/2026-09 Marina berth invoice.pdf", 1790762400),
+                      ("Documents/Invoices/2026/2026-10 North Quay Sailmakers invoice.pdf", 1793440800),
+                      ("Documents/Invoices/2026/2026-11 Harbor Rigging invoice.pdf", 1795429200),
+                      ("Downloads/invoice-chandlery-0918.pdf", 1789725600)):
+        os.utime(home / rel, (when, when))
+
+
+def app_dirs(work, home):
+    """XDG data and config dirs holding only the fixture's applications.
+
+    The system's icons and MIME database stay visible through symlinks;
+    its applications and default-application lists do not.
+    """
+    share, xdg = work / "share", work / "xdg"
+    (share / "applications").mkdir(parents=True)
+    xdg.mkdir()
+    for name in ("icons", "pixmaps", "mime"):
+        if Path("/usr/share", name).exists():
+            (share / name).symlink_to(Path("/usr/share", name))
+    for desktop_id, name, icon in APPS:
+        # Never run: Open With is only listed here. A program that exists
+        # keeps GIO and xdg-mime from passing over the entry.
+        (share / "applications" / desktop_id).write_text(
+            f"[Desktop Entry]\nType=Application\nName={name}\nIcon={icon}\nExec=/usr/bin/true %f\nMimeType=application/pdf;\n")
+    # GIO finds applications for a type through this cache.
+    (share / "applications/mimeinfo.cache").write_text(
+        "[MIME Cache]\napplication/pdf=" + "".join(a[0] + ";" for a in APPS) + "\n")
+    (home / ".config/mimeapps.list").write_text(f"[Default Applications]\napplication/pdf={APPS[0][0]}\n")
+    return {"XDG_DATA_DIRS": str(share), "XDG_CONFIG_DIRS": str(xdg)}
+
+
+def monitor_scale():
+    monitors = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"]))
+    focused = next((m for m in monitors if m.get("focused")), monitors[0])
+    return float(focused["scale"])
+
+
+def theme_colors(theme):
+    colors = {}
+    for line in (THEMES / theme / "colors.toml").read_text().splitlines():
+        m = re.match(r'\s*([a-z_]+)\s*=\s*"(#[0-9A-Fa-f]{6})"', line)
+        if m:
+            colors[m.group(1)] = m.group(2)
+    return colors
+
+
+def fake_home(work, theme):
+    """A HOME whose current theme is a stock one, rendered from templates.
+
+    Only the font settings and Omarchy's shell style overrides come from
+    ~/.config, and only installed Neovim theme packages from ~/.local/share.
+    """
+    home = work / "home"
+    state = home / ".local/state/omarchy/current"
+    (state / "next-theme").mkdir(parents=True)
+    config = home / ".config"
+    (config / "omarchy").mkdir(parents=True)
+    if (REAL_HOME / ".config/fontconfig").exists():
+        (config / "fontconfig").symlink_to(REAL_HOME / ".config/fontconfig")
+    if (REAL_HOME / ".config/omarchy/shell.toml").exists():
+        (config / "omarchy/shell.toml").symlink_to(REAL_HOME / ".config/omarchy/shell.toml")
+    for name in ("colors.toml", "shell.toml"):
+        if (THEMES / theme / name).exists():
+            shutil.copy(THEMES / theme / name, state / "next-theme" / name)
+    subprocess.run([str(OMARCHY / "bin/omarchy-theme-set-templates")], check=True, stdout=subprocess.DEVNULL,
+                   env=dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(config), OMARCHY_PATH=str(OMARCHY)))
+    (state / "next-theme").rename(state / "theme")
+
+    # Neovim: the theme's own plugin spec when its packages are installed.
+    lazy_real = REAL_HOME / ".local/share/nvim/lazy"
+    lazy = home / ".local/share/nvim/lazy"
+    lazy.mkdir(parents=True)
+    spec = (THEMES / theme / "neovim.lua").read_text()
+    wanted = re.findall(r'\{\s*"[^"/]+/([^"]+)"', spec)
+    if not all((lazy_real / name).is_dir() for name in wanted if name != "LazyVim"):
+        spec = NVIM_FALLBACK
+        wanted = ["nord.nvim"]
+    for name in wanted:
+        if name != "LazyVim":
+            if not (lazy_real / name).is_dir():
+                sys.exit(f"Install the {name} Neovim package before rendering.")
+            (lazy / name).symlink_to(lazy_real / name)
+    (config / "nvim/lua/plugins").mkdir(parents=True)
+    (config / "nvim/lua/plugins/theme.lua").write_text(spec)
+    return home
+
+
+def render(work, wallpaper):
+    """Runs the harness once; returns its output directory and geometry."""
+    home = fake_home(work, THEME)
+    demo = work / "demo"
+    fixture(demo)
+    xdg_dirs = app_dirs(work, home)
+    cfg = work / "cfg"
+    plugin = cfg / "plugin"
+    cfg.mkdir()
+    (cfg / "Commons").symlink_to(SHELL / "Commons")
+    (cfg / "Ui").symlink_to(SHELL / "Ui")
+    shutil.copytree(ROOT, plugin, ignore=shutil.ignore_patterns(".git", "screenshots", "*.png", "__pycache__"))
+    # The overlay takes the keyboard when summoned. Here it must not: the
+    # desktop it opens on is the real one, in use.
+    source = (plugin / "Files.qml").read_text()
+    if source.count("WlrKeyboardFocus.Exclusive") != 1:
+        sys.exit("Files.qml no longer asks for the keyboard in one place; update tools/render-preview.")
+    (plugin / "Files.qml").write_text(source.replace("WlrKeyboardFocus.Exclusive", "WlrKeyboardFocus.None"))
+    (cfg / "shell.qml").write_text((ROOT / "tools/preview/shell.qml").read_text())
+    out = cfg / "out"
+    out.mkdir()
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+               XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"),
+               XDG_CACHE_HOME=str(work / "cache"), SDL_AUDIODRIVER="dummy", **xdg_dirs,
+               FILES_PREVIEW_OUT=str(out), FILES_PREVIEW_HOME=str(demo),
+               FILES_PREVIEW_SHOTS=",".join(SHOTS), FILES_PREVIEW_WALLPAPER=str(wallpaper),
+               FILES_PREVIEW_SCREEN="%dx%d" % SCREEN,
+               QT_SCALE_FACTOR=f"{SCALE / monitor_scale():.6f}")
+    env.pop("OMARCHY_MENU_FONT", None)
+    log = subprocess.run(["timeout", "90s", "quickshell", "-p", str(cfg), "--no-color"],
+                         env=env, capture_output=True, text=True)
+    text = log.stdout + log.stderr
+    (work / "quickshell.log").write_text(text)
+    # A script error in the plugin is a bug even when an image comes out.
+    errors = [line for line in text.splitlines()
+              if re.search(r"TypeError|ReferenceError|SyntaxError|is not a function|is not defined|"
+                           r"not attached to a window|Unable to assign|Failed to load configuration", line)]
+    if errors:
+        sys.exit("QML errors while rendering:\n" + "\n".join(errors))
+    geometry = None
+    for line in text.splitlines():
+        if "FILES-GEOMETRY " in line:
+            geometry = json.loads(line.split("FILES-GEOMETRY ", 1)[1])
+    for name in ["desktop", "scrim", "card", *EXTRAS]:
+        if not (out / f"{name}.png").exists():
+            sys.exit(f"missing {name}.png\n{text}")
+    if not geometry:
+        sys.exit(f"no geometry logged\n{text}")
+    return out, geometry
+
+
+def font(size, weight="Regular"):
+    for family in (f"IBM Plex Sans:style={weight}", f"sans:style={weight}"):
+        path = subprocess.check_output(["fc-match", "-f", "%{file}", family], text=True)
+        if path:
+            return ImageFont.truetype(path, size)
+
+
+def rgb(hex_):
+    return tuple(int(hex_[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def rounded(image, radius, corners=(True, True, True, True)):
+    """Rounds the chosen corners: top left, top right, bottom left, bottom right."""
+    w, h = image.size
+    big = 4  # drawn large and scaled down, for a smooth edge
+    mask = Image.new("L", (w * big, h * big), 255)
+    draw = ImageDraw.Draw(mask)
+    r = radius * big
+    spots = ((0, 0), (w * big - r, 0), (0, h * big - r), (w * big - r, h * big - r))
+    for on, (x, y), (cx, cy) in zip(corners, spots, ((r, r), (0, r), (r, 0), (0, 0))):
+        if on:
+            draw.rectangle((x, y, x + r, y + r), fill=0)
+            draw.ellipse((x + cx - r, y + cy - r, x + cx + r, y + cy + r), fill=255)
+    image = image.convert("RGBA")
+    image.putalpha(mask.resize((w, h), Image.LANCZOS))
+    return image
+
+
+def shadow(canvas, box, radius, blur, opacity):
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(layer).rounded_rectangle(box, radius, fill=(0, 0, 0, int(255 * opacity)))
+    canvas.alpha_composite(layer.filter(ImageFilter.GaussianBlur(blur)))
+
+
+def hero(out, g, wallpaper):
+    """The overlay open over the desktop, searching, under a title."""
+    s = SCALE
+    desk = Image.open(out / "desktop.png").convert("RGBA")
+    # The overlay dims the whole screen and centres its card on it.
+    scrim = Image.open(out / "scrim.png").convert("RGBA")
+    card = Image.open(out / "card.png").convert("RGBA")
+    desk.alpha_composite(scrim.crop((0, 0, desk.width, desk.height)))
+    desk.alpha_composite(card, ((desk.width - card.width) // 2, (desk.height - card.height) // 2))
+
+    W, H, left, top = 2560, 1600, 180, 360
+    colors = theme_colors(THEME)
+    canvas = Image.open(wallpaper).convert("RGB")
+    zoom = max(W / canvas.width, H / canvas.height)
+    canvas = canvas.resize((round(canvas.width * zoom), round(canvas.height * zoom)), Image.LANCZOS)
+    canvas = canvas.crop(((canvas.width - W) // 2, (canvas.height - H) // 2, (canvas.width - W) // 2 + W, (canvas.height - H) // 2 + H))
+    canvas = canvas.filter(ImageFilter.GaussianBlur(40))
+    canvas = Image.blend(canvas, Image.new("RGB", (W, H), rgb(colors["background"])), 0.72).convert("RGBA")
+
+    # The screen's top right: the bar, and the overlay open below it.
+    view = desk.crop((desk.width - (W - left), 0, desk.width, min(desk.height, H - top)))
+    view = rounded(view, 30, (True, False, False, False))
+    shadow(canvas, (left, top, W + 60, H + 60), 30, 36, 0.55)
+    canvas.alpha_composite(view, (left, top))
+
+    draw = ImageDraw.Draw(canvas)
+    draw.text((left, 118), "Files", font=font(92, "SemiBold"), fill=rgb(colors["foreground"]))
+    draw.text((left + 4, 236), "Find any file as you type, and see what is inside before you open it.",
+              font=font(40), fill=rgb(colors["foreground"]) + (170,))
+    return canvas.convert("RGB")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--keep", help="keep the work directory here")
+    args = parser.parse_args()
+    wallpaper = THEMES / THEME / "backgrounds" / WALLPAPER
+    work = Path(tempfile.mkdtemp(prefix="files-preview."))
+    try:
+        out, geometry = render(work, wallpaper)
+        print("overlay state:", json.dumps(geometry["state"]))
+        image = hero(out, geometry, wallpaper)
+        image.save(ROOT / "preview.png", optimize=True)
+        print(f"preview.png: {image.width}x{image.height}")
+        for shot, name in EXTRAS.items():
+            card = Image.open(out / f"{shot}.png")
+            card.save(ROOT / "screenshots" / f"{name}.png", optimize=True)
+            print(f"screenshots/{name}.png: {card.width}x{card.height}")
+    finally:
+        if args.keep:
+            shutil.rmtree(args.keep, ignore_errors=True)
+            shutil.copytree(work, args.keep, dirs_exist_ok=True, symlinks=True)
+        shutil.rmtree(work)
+
+
+if __name__ == "__main__":
+    main()
