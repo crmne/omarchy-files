@@ -194,5 +194,18 @@ class SupportTests(unittest.TestCase):
             return ''
         with patch.object(support,'hypr',hypr),self.assertRaises(ValueError):support.apply_shortcut('SUPER + P')
         self.assertEqual(before,p.read_bytes());self.assertFalse(p.with_name('crmne-files.lua').exists())
+    def test_translation_keys_on_messages_and_errors(self):
+        outside=self.preview(Path('/etc/passwd'))['result']
+        self.assertEqual(outside['messageKey'],'preview.outsideRoot')
+        saved=subprocess.run([str(HELPER),'save'],input=json.dumps(dict(root='/no/such/folder')),
+                             capture_output=True,text=True,timeout=8,env=os.environ)
+        self.assertNotEqual(saved.returncode,0)
+        reply=json.loads(saved.stdout)
+        self.assertFalse(reply['ok'])
+        self.assertEqual(reply['errorKey'],'settings.error.searchLocation')
+        p=self.home/'bad.svg';p.write_text('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>')
+        svg_bad=self.preview(p)
+        self.assertFalse(svg_bad['ok'])
+        self.assertEqual(svg_bad['errorKey'],'preview.svgActiveContent')
 
 if __name__=='__main__':unittest.main()

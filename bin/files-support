@@ -19,6 +19,12 @@ DEFAULT_SHORTCUT = 'SUPER + CTRL + ALT + SPACE'
 COMMAND = 'omarchy-shell shell toggle crmne.files'
 INCLUDE = 'dofile(os.getenv("HOME") .. "/.config/hypr/crmne-files.lua")'
 
+class SupportError(ValueError):
+    def __init__(self, key, message, *fmt_args):
+        super().__init__(message)
+        self.key = key
+        self.fmt_args = list(fmt_args)
+
 def settings_path():
     return Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config'))) / 'crmne-files/settings.json'
 
@@ -35,28 +41,28 @@ def load():
 def shortcut(value):
     parts = [p.strip().upper() for p in value.split('+')]
     if not 2 <= len(parts) <= 5 or len(set(parts)) != len(parts):
-        raise ValueError('Use modifiers and one key, for example SUPER + CTRL + ALT + SPACE.')
+        raise SupportError('settings.error.shortcutFormat', 'Use modifiers and one key, for example SUPER + CTRL + ALT + SPACE.')
     if any(p not in ('SUPER', 'CTRL', 'ALT', 'SHIFT') for p in parts[:-1]):
-        raise ValueError('Modifiers must be SUPER, CTRL, ALT, or SHIFT.')
+        raise SupportError('settings.error.shortcutModifiers', 'Modifiers must be SUPER, CTRL, ALT, or SHIFT.')
     if not re.fullmatch(r'(SPACE|[A-Z0-9]|F(?:[1-9]|1[0-2]))', parts[-1]):
-        raise ValueError('Use Space, a letter, a digit, or F1 to F12.')
+        raise SupportError('settings.error.shortcutKey', 'Use Space, a letter, a digit, or F1 to F12.')
     return ' + '.join([p for p in ['SUPER', 'CTRL', 'ALT', 'SHIFT'] if p in parts[:-1]] + [parts[-1]])
 
 def validate(data):
     root = str(Path(data.get('root', str(Path.home()))).expanduser())
     if not Path(root).is_absolute() or not Path(root).is_dir() or '\n' in root:
-        raise ValueError('Search location must be an existing absolute folder.')
+        raise SupportError('settings.error.searchLocation', 'Search location must be an existing absolute folder.')
     excludes = data.get('excludes', ['go', 'Android'])
     if not isinstance(excludes, list) or len(excludes) > 64:
-        raise ValueError('Use at most 64 excluded folder names or patterns.')
+        raise SupportError('settings.error.excludesCount', 'Use at most 64 excluded folder names or patterns.')
     if any(not isinstance(x, str) or not x or len(x) > 256 or any(ord(c) < 32 for c in x) for x in excludes):
-        raise ValueError('Each exclusion must be a nonempty single-line name or pattern.')
+        raise SupportError('settings.error.excludesItem', 'Each exclusion must be a nonempty single-line name or pattern.')
     return dict(root=root, excludes=excludes, shortcut=shortcut(data.get('shortcut', DEFAULT_SHORTCUT)), preview=bool(data.get('preview', True)))
 
 def atomic_write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.is_symlink():
-        raise ValueError('Refusing to replace a symbolic-link configuration file: ' + str(path))
+        raise SupportError('settings.error.symlinkConfigPath', 'Refusing to replace a symbolic-link configuration file: ' + str(path), str(path))
     fd, name = tempfile.mkstemp(dir=path.parent, prefix='.'+path.name)
     try:
         with os.fdopen(fd, 'w') as f:
@@ -68,14 +74,14 @@ def atomic_write(path, text):
 def hypr(*args):
     result = subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=5)
     if result.returncode:
-        raise ValueError('Hyprland could not validate the shortcut.')
+        raise SupportError('settings.error.hyprValidate', 'Hyprland could not validate the shortcut.')
     return result.stdout.strip()
 
 def apply_shortcut(value):
     main = Path.home()/'.config/hypr/bindings.lua'
     dedicated = main.with_name('crmne-files.lua')
-    if not main.is_file(): raise ValueError('This setup requires ~/.config/hypr/bindings.lua.')
-    if hypr('configerrors'): raise ValueError('Fix the existing Hyprland configuration errors before applying a shortcut.')
+    if not main.is_file(): raise SupportError('settings.error.missingBindings', 'This setup requires ~/.config/hypr/bindings.lua.')
+    if hypr('configerrors'): raise SupportError('settings.error.hyprConfigErrors', 'Fix the existing Hyprland configuration errors before applying a shortcut.')
     old_main = main.read_text()
     old_dedicated = dedicated.read_text() if dedicated.exists() else None
     # Only migrate the exact Files command, preserving hardware Search bindings.
@@ -91,7 +97,7 @@ def apply_shortcut(value):
             except ValueError: pass
     if old_dedicated is not None:
         if not old_dedicated.startswith('-- Managed by Files.\n'):
-            raise ValueError('The dedicated shortcut file exists and is not managed by Files.')
+            raise SupportError('settings.error.unmanagedShortcutFile', 'The dedicated shortcut file exists and is not managed by Files.')
         match = re.search(r'o\.bind\("([A-Z0-9 +]+)"', old_dedicated)
         if match: owned.append(shortcut(match[1]))
     bits = {'SHIFT': 1, 'CTRL': 4, 'ALT': 8, 'SUPER': 64}
@@ -100,21 +106,24 @@ def apply_shortcut(value):
     for binding in json.loads(hypr('-j', 'binds')):
         if binding.get('modmask') == mask and str(binding.get('key', '')).upper() == parts[-1]:
             if value not in owned or binding.get('description') != 'Find files':
-                raise ValueError('Shortcut is already assigned to ' + (binding.get('description') or 'another action') + '.')
+                desc = binding.get('description')
+                if desc:
+                    raise SupportError('settings.error.shortcutConflict', 'Shortcut is already assigned to ' + desc + '.', desc)
+                raise SupportError('settings.error.shortcutConflictOther', 'Shortcut is already assigned to another action.')
     new_lines = [line for line in old_main.splitlines() if line not in migrated_lines]
     if INCLUDE not in new_lines: new_lines += ['', '-- Files opening shortcut (managed from Files settings).', INCLUDE]
     generated = '-- Managed by Files.\n'
     generated += f'hl.unbind("{value}")\no.bind("{value}", "Find files", "{COMMAND}")\n'
     backups = [(main, old_main), (dedicated, old_dedicated)]
     for p, text in backups:
-        if p.is_symlink(): raise ValueError('Refusing to replace a symbolic-link configuration file.')
+        if p.is_symlink(): raise SupportError('settings.error.symlinkConfig', 'Refusing to replace a symbolic-link configuration file.')
         if text is not None: atomic_write(p.with_name(p.name + '.files-backup-' + str(time.time_ns())), text)
     try:
         atomic_write(dedicated, generated)
         atomic_write(main, '\n'.join(new_lines) + '\n')
         hypr('reload')
         errors = hypr('configerrors')
-        if errors: raise ValueError('Hyprland rejected the change; previous files restored.')
+        if errors: raise SupportError('settings.error.hyprRejected', 'Hyprland rejected the change; previous files restored.')
     except Exception:
         for p, text in backups:
             if text is None: p.unlink(missing_ok=True)
@@ -124,7 +133,7 @@ def apply_shortcut(value):
 
 def save(data):
     config = validate(data)
-    if settings_path().is_symlink(): raise ValueError("Refusing to replace a symbolic-link settings file.")
+    if settings_path().is_symlink(): raise SupportError('settings.error.symlinkSettings', "Refusing to replace a symbolic-link settings file.")
     # Save is explicit. Search-only changes do not edit Hyprland.
     if data.get('applyShortcut', False): apply_shortcut(config['shortcut'])
     else: config['shortcut'] = load()['shortcut']
@@ -142,20 +151,21 @@ def preview(path, root, playback=False):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     p = Path(path)
     if not p.is_absolute() or not p.resolve().is_relative_to(Path(root).resolve()):
-        return dict(kind='metadata', message='Preview outside the search folder is disabled.')
+        return dict(kind='metadata', messageKey='preview.outsideRoot', message='Preview outside the search folder is disabled.')
     info = p.lstat()
     result = dict(kind='metadata', name=p.name, size=info.st_size, modified=time.strftime('%Y-%m-%d %H:%M', time.localtime(info.st_mtime)))
     if stat.S_ISDIR(info.st_mode):
-        if playback: raise ValueError('Not an audio file.')
+        if playback: raise SupportError('preview.notAudioFile', 'Not an audio file.')
         with os.scandir(p) as entries:
             names=[]
             for index, entry in enumerate(entries):
                 if index>=200:break
                 if not entry.name.startswith('.'):
                     names.append(entry.name + ('/' if entry.is_dir(follow_symlinks=False) else ''))
-        result.update(kind='text',text=formats.clean('\n'.join(sorted(names))),message='Folder contents (up to 200 entries).')
+        result.update(kind='text',text=formats.clean('\n'.join(sorted(names))),messageKey='preview.folderContents',message='Folder contents (up to 200 entries).')
         return result
     if not stat.S_ISREG(info.st_mode):
+        result['messageKey'] = 'preview.specialFile'
         result['message'] = 'Symbolic link or special file: content preview disabled.'
         return result
     fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -163,7 +173,7 @@ def preview(path, root, playback=False):
         actual = os.fstat(f.fileno())
         if not stat.S_ISREG(actual.st_mode): return result
         if not Path(os.readlink(f'/proc/self/fd/{f.fileno()}')).is_relative_to(Path(root).resolve()):
-            return dict(kind='metadata',message='Preview outside the search folder is disabled.')
+            return dict(kind='metadata',messageKey='preview.outsideRoot',message='Preview outside the search folder is disabled.')
         result['size'] = actual.st_size
         fingerprint = f'{actual.st_dev}:{actual.st_ino}:{actual.st_size}:{actual.st_mtime_ns}:{actual.st_ctime_ns}'
         theme = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config')))/'nvim/lua/plugins/theme.lua'
@@ -178,9 +188,9 @@ def preview(path, root, playback=False):
             return result
         ext = p.suffix.lower()
         position=float(os.environ.get('CRMNE_FILES_POSITION','0'))
-        if not 0<=position<=8640000:raise ValueError('Invalid media position.')
+        if not 0<=position<=8640000:raise SupportError('preview.invalidMediaPosition', 'Invalid media position.')
         if playback:
-            if ext not in formats.MEDIA or actual.st_size>2*1024*1024*1024:raise ValueError('Unsupported audio preview.')
+            if ext not in formats.MEDIA or actual.st_size>2*1024*1024*1024:raise SupportError('preview.unsupportedAudio', 'Unsupported audio preview.')
             return formats.play(f,ext,position)
         page=max(1,min(int(os.environ.get('CRMNE_FILES_PAGE','1')),100000))
         result.update(formats.decode(f,ext,actual.st_size,page,position,p.name))
@@ -195,5 +205,10 @@ if __name__ == '__main__':
         else: raise ValueError('Unknown action')
         print(json.dumps(dict(ok=True, result=result)))
     except Exception as error:
-        print(json.dumps(dict(ok=False, error=str(error)[:300])))
+        payload = dict(ok=False, error=str(error)[:300])
+        if getattr(error, 'key', None):
+            payload['errorKey'] = error.key
+            if getattr(error, 'fmt_args', None):
+                payload['errorArgs'] = error.fmt_args
+        print(json.dumps(payload))
         sys.exit(1)

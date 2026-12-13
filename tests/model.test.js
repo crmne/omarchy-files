@@ -201,7 +201,7 @@ test("action commands are argv vectors with the path as its own argument", () =>
   assert.equal(copy[5], "~/Docs/a b; $(rm -rf ~).pdf")
   const copyFile = Model.commandFor("copyFile", folder, opts)
   assert.equal(copyFile[4], "file:///home/demo/Code/app")
-  assert.equal(copyFile[6], "Folder")
+  assert.equal(copyFile[6], "Folder copied")
 })
 
 test("file URIs percent-encode each segment", () => {
@@ -281,4 +281,71 @@ test("pasted filters normalize lines, strip controls and bound clipboard text", 
   assert.equal(Model.pastedFilter("", "/home/demo/Code/\n"), "/home/demo/Code/")
   assert.equal(Model.pastedFilter("", "file:///home/demo/My%20Files/a.txt\n"), "/home/demo/My Files/a.txt")
   assert.equal(Model.pastedFilter("", "file:///bad%zz"), "file:///bad%zz")
+})
+
+test("model helpers localize strings and format numbers via tr", () => {
+  const dict = {
+    "action.open": "Aç",
+    "action.copyFolder": "Klasörü kopyala",
+    "action.editorFolder": "Klasörü düzenleyicide aç",
+    "header.files": "Dosyalar",
+    "header.searchPlaceholder": "Dosya ara…",
+    "header.appsPlaceholder": "%1 › Birlikte aç",
+    "footer.hint.folder": "↵ Aç   ⇥ İşlemler   → Göz at",
+    "footer.status.items": { one: "%1 öğe", other: "%1 öğe" },
+    "footer.status.results": { one: "%1 sonuç", other: "%1 sonuç" },
+    "footer.status.resultsLimit": "%1+ sonuç",
+    "preview.sizeBytes": { one: "%1 bayt", other: "%1 bayt" },
+    "notification.pathCopied": "Yol kopyalandı",
+    "notification.folderCopied": "Klasör kopyalandı",
+    "notification.fileCopied": "Dosya kopyalandı"
+  }
+  const tr = {
+    t: (k, fb) => (typeof dict[k] === "string" ? dict[k] : fb),
+    tn: (k, count, fb) => (dict[k] ? (count === 1 ? dict[k].one : dict[k].other) : fb),
+    formatNumber: (v, d) => {
+      const s = d !== undefined ? Number(v).toFixed(d) : String(v)
+      return s.replace(".", ",")
+    }
+  }
+  const folder = Model.itemFor(HOME, "Code/app/")
+  const file = Model.itemFor(HOME, "Docs/%2demo.txt")
+  const actions = Model.actionsFor(folder, tr)
+  assert.equal(actions.find(a => a.id === "open").label, "Aç")
+  assert.equal(actions.find(a => a.id === "copyFile").label, "Klasörü kopyala")
+  assert.equal(actions.find(a => a.id === "editor").label, "Klasörü düzenleyicide aç")
+
+  assert.equal(Model.headerPlaceholder("results", "", "", tr), "Dosya ara…")
+  assert.equal(Model.headerPlaceholder("results", "Code/app/", "", tr), "Dosyalar › Code › app…")
+  assert.equal(Model.headerPlaceholder("apps", "", "%2demo.txt", tr), "%2demo.txt › Birlikte aç")
+  assert.equal(Model.footerHint("results", folder, tr), "↵ Aç   ⇥ İşlemler   → Göz at")
+  assert.equal(Model.footerStatus({ view: "results", query: "", scope: "Code", count: 3, limit: 200, indexing: false, hasIndex: true }, tr), "3 öğe")
+  assert.equal(Model.footerStatus({ view: "results", query: "a", scope: "", count: 200, limit: 200, indexing: false, hasIndex: true }, tr), "200+ sonuç")
+  assert.equal(Model.sizeLabel(1, tr), "1 bayt")
+  assert.equal(Model.sizeLabel(1500, tr), "1,5 kB")
+  assert.equal(Model.commandFor("copyPath", file, { home: HOME, tr })[7], "Yol kopyalandı")
+  assert.equal(Model.commandFor("copyFile", folder, { home: HOME, tr })[6], "Klasör kopyalandı")
+  assert.equal(Model.commandFor("copyFile", file, { home: HOME, tr })[6], "Dosya kopyalandı")
+})
+
+test("action and app filtering respects Turkish dotless/dotted i case folding", () => {
+  const tr = { locale: "tr" }
+  const actions = [
+    { id: "openWith", label: "Birlikte aç…" },
+    { id: "index", label: "İndeksle" },
+    { id: "copy", label: "Dosyayı kopyala" }
+  ]
+  assert.deepEqual(Model.filterActions(actions, "İ", tr).map(a => a.id), ["openWith", "index"])
+  assert.deepEqual(Model.filterActions(actions, "i", tr).map(a => a.id), ["openWith", "index"])
+  assert.deepEqual(Model.filterActions(actions, "I", tr).map(a => a.id), ["copy"])
+  assert.deepEqual(Model.filterActions(actions, "ı", tr).map(a => a.id), ["copy"])
+
+  const apps = [
+    { id: "isik", name: "Işık" },
+    { id: "imv", name: "İmge" }
+  ]
+  assert.deepEqual(Model.filterApps(apps, "i", tr).map(a => a.id), ["imv"])
+  assert.deepEqual(Model.filterApps(apps, "İ", tr).map(a => a.id), ["imv"])
+  assert.deepEqual(Model.filterApps(apps, "ı", tr).map(a => a.id), ["isik"])
+  assert.deepEqual(Model.filterApps(apps, "I", tr).map(a => a.id), ["isik"])
 })

@@ -175,13 +175,36 @@ function shortcutLabel(shortcut) {
   return parts.join(" ")
 }
 
-function labelFor(action, item) {
-  if (action.id === "copyFile" && item && item.isDir) return "Copy Folder"
-  if (action.id === "editor" && item && item.isDir) return "Open Folder in Editor"
-  return action.label
+function trText(tr, key, fallback) {
+  if (tr && typeof tr.t === "function") return tr.t(key, fallback)
+  return fallback !== undefined ? fallback : key
 }
 
-function actionsFor(item) {
+function trPlural(tr, key, count, oneFallback, otherFallback) {
+  if (tr && typeof tr.tn === "function") return tr.tn(key, count, count === 1 ? oneFallback : otherFallback)
+  return count === 1 ? oneFallback : otherFallback
+}
+
+function trNum(tr, value, decimals) {
+  if (tr && typeof tr.formatNumber === "function") return tr.formatNumber(value, decimals)
+  return decimals !== undefined ? Number(value).toFixed(decimals) : String(value)
+}
+
+function formatArgs(template, args) {
+  var list = args || []
+  return String(template).replace(/%([1-9])/g, function(match, idx) {
+    var at = Number(idx) - 1
+    return at < list.length ? String(list[at]) : match
+  })
+}
+
+function labelFor(action, item, tr) {
+  if (action.id === "copyFile" && item && item.isDir) return trText(tr, "action.copyFolder", "Copy Folder")
+  if (action.id === "editor" && item && item.isDir) return trText(tr, "action.editorFolder", "Open Folder in Editor")
+  return trText(tr, "action." + action.id, action.label)
+}
+
+function actionsFor(item, tr) {
   if (!item) return []
   var out = []
   for (var i = 0; i < ACTIONS.length; i++) {
@@ -189,7 +212,7 @@ function actionsFor(item) {
     if (action.applies && !action.applies(item)) continue
     out.push({
       id: action.id,
-      label: labelFor(action, item),
+      label: labelFor(action, item, tr),
       icon: action.icon,
       shortcut: shortcutLabel(action.shortcut),
       submenu: !!action.submenu
@@ -209,14 +232,28 @@ function isSubsequence(needle, hay) {
   return at === needle.length
 }
 
-function filterActions(actions, query) {
-  var q = String(query || "").trim().toLowerCase().replace(/\s+/g, " ")
+function foldCase(text, tr) {
+  var s = String(text || "")
+  var locale = tr && tr.locale ? String(tr.locale) : ""
+  var lang = locale.split("-")[0].toLowerCase()
+  if (lang === "tr" || lang === "az") {
+    s = s.replace(/İ/g, "i").replace(/I/g, "ı")
+  }
+  try {
+    return locale ? s.toLocaleLowerCase(locale) : s.toLowerCase()
+  } catch (e) {
+    return s.toLowerCase()
+  }
+}
+
+function filterActions(actions, query, tr) {
+  var q = foldCase(String(query || "").trim().replace(/\s+/g, " "), tr)
   if (!q) return (actions || []).slice()
   var compact = q.replace(/ /g, "")
   var exact = []
   var loose = []
   for (var i = 0; i < (actions || []).length; i++) {
-    var label = String(actions[i].label || "").toLowerCase()
+    var label = foldCase(actions[i].label, tr)
     if (label.indexOf(q) >= 0) exact.push(actions[i])
     else if (isSubsequence(compact, label.replace(/ /g, ""))) loose.push(actions[i])
   }
@@ -242,46 +279,46 @@ function shortcutAction(combo, item) {
 }
 
 // Header path while browsing: "Files › Downloads › Invoices".
-function breadcrumb(scopeRel) {
-  var parts = ["Files"]
+function breadcrumb(scopeRel, tr) {
+  var parts = [trText(tr, "header.files", "Files")]
   var clean = trimSlash(scopeRel)
   if (clean) parts = parts.concat(clean.split("/"))
   return parts.join(" › ")
 }
 
-function headerPlaceholder(view, scopeRel, targetName) {
+function headerPlaceholder(view, scopeRel, targetName, tr) {
   if (view === "actions") return targetName + " ›"
-  if (view === "apps") return targetName + " › Open With"
-  if (scopeRel) return breadcrumb(scopeRel) + "…"
-  return "Search files…"
+  if (view === "apps") return formatArgs(trText(tr, "header.appsPlaceholder", "%1 › Open With"), [targetName])
+  if (scopeRel) return breadcrumb(scopeRel, tr) + "…"
+  return trText(tr, "header.searchPlaceholder", "Search files…")
 }
 
-function footerHint(view, item) {
-  if (view === "actions") return "↵ Run   esc Back"
-  if (view === "apps") return "↵ Open   esc Back"
+function footerHint(view, item, tr) {
+  if (view === "actions") return trText(tr, "footer.hint.actions", "↵ Run   esc Back")
+  if (view === "apps") return trText(tr, "footer.hint.apps", "↵ Open   esc Back")
   if (!item) return ""
-  if (item.isDir) return "↵ Open   ⇥ Actions   → Browse"
-  return "↵ Open   ⇥ Actions"
+  if (item.isDir) return trText(tr, "footer.hint.folder", "↵ Open   ⇥ Actions   → Browse")
+  return trText(tr, "footer.hint.file", "↵ Open   ⇥ Actions")
 }
 
-function footerStatus(state) {
-  if (state.indexing && !state.hasIndex) return "Indexing…"
+function footerStatus(state, tr) {
+  if (state.indexing && !state.hasIndex) return trText(tr, "footer.status.indexing", "Indexing…")
   if (state.view !== "results") return ""
-  if (!state.query && !state.scope) return "Recent"
-  if (!state.query) return state.count === 1 ? "1 item" : state.count + " items"
-  if (state.count >= state.limit) return state.limit + "+ results"
-  return state.count === 1 ? "1 result" : state.count + " results"
+  if (!state.query && !state.scope) return trText(tr, "footer.status.recent", "Recent")
+  if (!state.query) return formatArgs(trPlural(tr, "footer.status.items", state.count, "%1 item", "%1 items"), [trNum(tr, state.count)])
+  if (state.count >= state.limit) return formatArgs(trText(tr, "footer.status.resultsLimit", "%1+ results"), [trNum(tr, state.limit)])
+  return formatArgs(trPlural(tr, "footer.status.results", state.count, "%1 result", "%1 results"), [trNum(tr, state.count)])
 }
 
 // "318.6 MB" for a preview's size line; bytes below a kilobyte.
-function sizeLabel(bytes) {
+function sizeLabel(bytes, tr) {
   var n = Number(bytes)
   if (!isFinite(n) || n < 0) return ""
-  if (n < 1000) return n + (n === 1 ? " byte" : " bytes")
+  if (n < 1000) return formatArgs(trPlural(tr, "preview.sizeBytes", n, "%1 byte", "%1 bytes"), [trNum(tr, n)])
   var units = ["kB", "MB", "GB", "TB"]
   var i = -1
   do { n /= 1000; i++ } while (n >= 999.95 && i < units.length - 1)
-  return n.toFixed(1) + " " + units[i]
+  return trNum(tr, n, 1) + " " + units[i]
 }
 
 // file:// URI with each path segment percent-encoded, as text/uri-list wants.
@@ -315,9 +352,9 @@ function commandFor(actionId, item, options) {
     case "terminal":
       return ["uwsm-app", "--", "xdg-terminal-exec", "--dir=" + dir]
     case "copyPath":
-      return ["bash", "-c", 'wl-copy -- "$1" && omarchy-notification-send -g "$3" "Path copied" "$2"', "copy-path", path, shown, glyph(0xF018F)]
+      return ["bash", "-c", 'wl-copy -- "$1" && omarchy-notification-send -g "$3" "$4" "$2"', "copy-path", path, shown, glyph(0xF018F), trText(extra.tr, "notification.pathCopied", "Path copied")]
     case "copyFile":
-      return ["bash", "-c", 'printf "%s\\r\\n" "$1" | wl-copy --type text/uri-list && omarchy-notification-send -g "$4" "$3 copied" "$2"', "copy-file", fileUri(path), shown, item.isDir ? "Folder" : "File", glyph(0xF0191)]
+      return ["bash", "-c", 'printf "%s\\r\\n" "$1" | wl-copy --type text/uri-list && omarchy-notification-send -g "$4" "$3" "$2"', "copy-file", fileUri(path), shown, item.isDir ? trText(extra.tr, "notification.folderCopied", "Folder copied") : trText(extra.tr, "notification.fileCopied", "File copied"), glyph(0xF0191)]
     case "share":
       return ["omarchy-menu-share", item.isDir ? "folder" : "file", path]
     case "background":
@@ -345,12 +382,12 @@ function parseApps(text) {
   return out
 }
 
-function filterApps(apps, query) {
-  var q = String(query || "").trim().toLowerCase()
+function filterApps(apps, query, tr) {
+  var q = foldCase(String(query || "").trim(), tr)
   if (!q) return (apps || []).slice()
   var out = []
   for (var i = 0; i < (apps || []).length; i++) {
-    if (String(apps[i].name).toLowerCase().indexOf(q) >= 0) out.push(apps[i])
+    if (foldCase(apps[i].name, tr).indexOf(q) >= 0) out.push(apps[i])
   }
   return out
 }

@@ -12,6 +12,12 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 TEXT_LIMIT = 16384
+
+class SupportError(ValueError):
+    def __init__(self, key, message, *fmt_args):
+        super().__init__(message)
+        self.key = key
+        self.fmt_args = list(fmt_args)
 MEDIA = {
     '.mp3':'mp3', '.wav':'wav', '.flac':'flac', '.ogg':'ogg', '.oga':'ogg', '.opus':'ogg',
     '.m4a':'mov', '.aac':'aac', '.aiff':'aiff', '.aif':'aiff', '.wma':'asf',
@@ -41,16 +47,16 @@ def run(args, source, limit=2*1024*1024, seconds=3, prefix=False):
             selector.register(proc.stdout, selectors.EVENT_READ)
             while True:
                 remaining = deadline-time.monotonic()
-                if remaining <= 0: raise ValueError('Preview decoder timed out.')
-                if not selector.select(remaining): raise ValueError('Preview decoder timed out.')
+                if remaining <= 0: raise SupportError('preview.timedOut', 'Preview decoder timed out.')
+                if not selector.select(remaining): raise SupportError('preview.timedOut', 'Preview decoder timed out.')
                 block = os.read(proc.stdout.fileno(), min(65536,limit+1-len(output)))
                 if not block: break
                 output.extend(block)
                 if len(output)>limit:
                     if prefix: return bytes(output[:limit])
-                    raise ValueError('Preview decoder exceeded its output limit.')
+                    raise SupportError('preview.outputLimit', 'Preview decoder exceeded its output limit.')
         if proc.wait(timeout=max(0.1,deadline-time.monotonic())):
-            raise ValueError('This file could not be decoded for preview.')
+            raise SupportError('preview.decodeFailed', 'This file could not be decoded for preview.')
         return bytes(output)
     finally:
         stop(proc)
@@ -65,7 +71,7 @@ def thumbnail(source):
     Image.MAX_IMAGE_PIXELS=16_000_000
     warnings.simplefilter('error',Image.DecompressionBombWarning)
     image=Image.open(source)
-    if image.width*image.height>16_000_000: raise ValueError('Image exceeds 16 million pixels.')
+    if image.width*image.height>16_000_000: raise SupportError('preview.imagePixelLimit16M', 'Image exceeds 16 million pixels.')
     image.thumbnail((512,512))
     image=ImageOps.exif_transpose(image).convert('RGBA')
     out=io.BytesIO();image.save(out,format='PNG')
@@ -95,6 +101,7 @@ def media_info(source, ext, position):
                 position=max(0,min(position,max(0,duration-0.1))) if duration else 0)
     if video:
         if video.get('width',0)*video.get('height',0)>16_000_000:
+            result['messageKey']='preview.videoPixelLimit'
             result['message']='Video exceeds the preview pixel limit.';return result
         data=run(['ffmpeg','-v','error','-nostdin','-threads','1',*media_input(ext),
             '-ss',str(result['position']),'-map','0:v:0','-frames:v','1','-an',
@@ -114,7 +121,7 @@ def play(source, ext, position):
         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     try:
         proc.communicate(wav,timeout=32)
-        if proc.returncode: raise ValueError('Audio playback unavailable.')
+        if proc.returncode: raise SupportError('preview.audioUnavailable', 'Audio playback unavailable.')
     finally:
         stop(proc)
         proc.stdin.close()
@@ -122,13 +129,13 @@ def play(source, ext, position):
 
 def xml(data):
     upper=data.upper()
-    if b'<!DOCTYPE' in upper or b'<!ENTITY' in upper: raise ValueError('Document declarations are not supported in previews.')
+    if b'<!DOCTYPE' in upper or b'<!ENTITY' in upper: raise SupportError('preview.docDeclarationsUnsupported', 'Document declarations are not supported in previews.')
     return ET.fromstring(data)
 
 def document(source, ext):
     with zipfile.ZipFile(source) as archive:
         names=archive.namelist()
-        if len(names)>10000: raise ValueError('Document has too many entries.')
+        if len(names)>10000: raise SupportError('preview.docTooManyEntries', 'Document has too many entries.')
         if ext=='.docx': selected=['word/document.xml']
         elif ext in ('.odt','.ods','.odp'): selected=['content.xml']
         elif ext=='.pptx': selected=sorted((n for n in names if re.fullmatch(r'ppt/slides/slide\d+\.xml',n)),key=lambda n:int(re.search(r'(\d+)\.xml',n)[1]))[:10]
@@ -138,7 +145,7 @@ def document(source, ext):
         for name in selected:
             if name not in names:continue
             entry=archive.getinfo(name)
-            if entry.file_size>256*1024: raise ValueError('Document section exceeds the preview limit.')
+            if entry.file_size>256*1024: raise SupportError('preview.docSectionLimit', 'Document section exceeds the preview limit.')
             tree=xml(archive.read(entry))
             if name=='xl/sharedStrings.xml':
                 shared=[''.join(node.itertext()) for node in tree];continue
@@ -159,21 +166,21 @@ def document(source, ext):
                     pieces.append('\t'.join(cells))
             else: pieces.append('\n'.join(t.strip() for t in tree.itertext() if t.strip()))
             if sum(map(len,pieces))>TEXT_LIMIT:break
-        return dict(kind='text',text=clean('\n\n'.join(pieces)),message='Document text preview; formatting omitted.')
+        return dict(kind='text',text=clean('\n\n'.join(pieces)),messageKey='preview.docTextNotice',message='Document text preview; formatting omitted.')
 
 def svg(source):
     data=source.read(1024*1024+1)
-    if len(data)>1024*1024: raise ValueError('SVG exceeds 1 MiB.')
+    if len(data)>1024*1024: raise SupportError('preview.svgSizeLimit', 'SVG exceeds 1 MiB.')
     tree=xml(data)
     # No scripts, embedded documents, imported styles, images or external URLs.
     for node in tree.iter():
         if node.tag.rsplit('}',1)[-1] in ('script','foreignObject','image','style'):
-            raise ValueError('SVG contains embedded or active content.')
+            raise SupportError('preview.svgActiveContent', 'SVG contains embedded or active content.')
         for key,value in node.attrib.items():
             if key.rsplit('}',1)[-1]=='base' or (key.rsplit('}',1)[-1]=='href' and not value.startswith('#')):
-                raise ValueError('SVG external references are not previewed.')
+                raise SupportError('preview.svgExternalRefs', 'SVG external references are not previewed.')
             if (key=='style' and ('\\' in value or '@' in value)) or '@import' in value.lower() or ('url(' in value.lower() and not re.fullmatch(r'url\(\s*#[\w.-]+\s*\)',value)):
-                raise ValueError('SVG external styles are not previewed.')
+                raise SupportError('preview.svgExternalStyles', 'SVG external styles are not previewed.')
     # Use an anonymous descriptor for sanitized bytes, without an external base URI.
     fd=os.memfd_create('files-svg')
     with os.fdopen(fd,'w+b') as f:
@@ -200,32 +207,32 @@ def highlighted(text, name):
 
 def decode(source, ext, size, page=1, position=0, name=""):
     if ext in RASTER:
-        if size>8*1024*1024:return dict(message='Image exceeds the 8 MiB preview limit.')
+        if size>8*1024*1024:return dict(messageKey='preview.imageSizeLimit',message='Image exceeds the 8 MiB preview limit.')
         return dict(kind='image',image=thumbnail(io.BytesIO(source.read(8*1024*1024+1))))
     if ext in MEDIA:
-        if size>2*1024*1024*1024:return dict(message='Media exceeds the 2 GiB preview limit.')
+        if size>2*1024*1024*1024:return dict(messageKey='preview.mediaSizeLimit',message='Media exceeds the 2 GiB preview limit.')
         return media_info(source,ext,position)
     if ext in ('.heic','.heif'):
-        if size>8*1024*1024:return dict(message='Image exceeds the 8 MiB preview limit.')
+        if size>8*1024*1024:return dict(messageKey='preview.imageSizeLimit',message='Image exceeds the 8 MiB preview limit.')
         info=json.loads(run(['ffprobe','-v','error','-protocol_whitelist','fd,pipe','-f','mov','-i','fd:',
                              '-show_entries','stream=width,height','-of','json'],source,limit=16384))
         if any(s.get('width',0)*s.get('height',0)>16_000_000 for s in info.get('streams',[])):
-            return dict(message='Image exceeds the preview pixel limit.')
+            return dict(messageKey='preview.imagePixelLimit',message='Image exceeds the preview pixel limit.')
         data=run(['ffmpeg','-v','error','-nostdin','-threads','1','-protocol_whitelist','fd,pipe','-f','mov','-i','fd:',
                   '-frames:v','1','-vf','scale=512:512:force_original_aspect_ratio=decrease','-threads','1','-f','image2pipe','-c:v','png','pipe:1'],source)
         return dict(kind='image',image=png(data))
     if ext=='.pdf':
-        if size>64*1024*1024:return dict(message='PDF exceeds the 64 MiB preview limit.')
+        if size>64*1024*1024:return dict(messageKey='preview.pdfSizeLimit',message='PDF exceeds the 64 MiB preview limit.')
         return pdf(source,page)
     if ext=='.svg':return svg(source)
     if ext in OFFICE:
-        if size>32*1024*1024:return dict(message='Document exceeds the 32 MiB preview limit.')
+        if size>32*1024*1024:return dict(messageKey='preview.docSizeLimit',message='Document exceeds the 32 MiB preview limit.')
         return document(source,ext)
     if ext in ARCHIVES:
-        if size>128*1024*1024:return dict(message='Archive exceeds the 128 MiB preview limit.')
+        if size>128*1024*1024:return dict(messageKey='preview.archiveSizeLimit',message='Archive exceeds the 128 MiB preview limit.')
         # Listing only: no member is extracted to disk or executed.
         text=run(['bsdtar','-tf','-'],source,limit=TEXT_LIMIT,prefix=True).decode('utf-8','replace')
-        return dict(kind='text',text=clean(text),message='Archive contents (no extraction).')
+        return dict(kind='text',text=clean(text),messageKey='preview.archiveContents',message='Archive contents (no extraction).')
     data=source.read(TEXT_LIMIT)
     known_text=ext in {'.txt','.md','.log','.csv','.json','.xml','.yaml','.yml','.toml','.ini','.conf','.lua','.py','.rb','.js','.ts','.qml','.css','.html','.sh','.rs','.c','.h','.cpp','.sql','.srt','.vtt','.tex'}
     try:
@@ -236,4 +243,4 @@ def decode(source, ext, size, page=1, position=0, name=""):
         if '\0' not in text and not any(ord(c)<32 and c not in '\n\r\t' for c in text):
             return dict(highlighted(clean(text), name),truncated=size>len(data))
     except UnicodeDecodeError: pass
-    return dict(message='No content preview for this format.')
+    return dict(messageKey='preview.noFormatPreview',message='No content preview for this format.')
