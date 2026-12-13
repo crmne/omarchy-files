@@ -307,9 +307,14 @@ function commandFor(actionId, item, options) {
       if (!extra.appId) return null
       return ["uwsm-app", "--", extra.appId, path]
     case "reveal":
-      return item.isDir
-        ? ["uwsm-app", "--", "nautilus", "--new-window", path]
-        : ["uwsm-app", "--", "nautilus", "--new-window", "--select", path]
+      return [
+        "bash", "-c",
+        'busctl --user --timeout=3 call org.freedesktop.FileManager1 /org/freedesktop/FileManager1 org.freedesktop.FileManager1 "$1" ass 1 "$2" "" >/dev/null 2>&1 || exec uwsm-app -- xdg-open "$3"',
+        "reveal",
+        item.isDir ? "ShowFolders" : "ShowItems",
+        fileUri(path),
+        dir
+      ]
     case "editor":
       return ["omarchy-launch-editor", path]
     case "terminal":
