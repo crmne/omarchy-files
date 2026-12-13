@@ -17,6 +17,15 @@ Item {
   property var manifest: null
 
   readonly property string pluginId: (root.manifest && root.manifest.id) || "crmne.files"
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  readonly property var tr: ({
+    locale: strings.language,
+    catalog: strings.strings,
+    t: function(key, fallback) { return strings.t(key, fallback) },
+    tn: function(key, count, fallback) { return strings.tn(key, count, fallback) },
+    formatNumber: function(value, decimals) { return Commons.I18n.formatNumber(value, decimals) }
+  })
+  onTrChanged: if (root.opened) root.rebuildDisplay()
   // Where the search looks: $HOME, unless a summon payload names a folder.
   property string home: Quickshell.env("HOME")
   // Where "~/" in a typed path points, whatever folder is being searched.
@@ -423,16 +432,16 @@ Item {
         displayModel.append({ rowKind: "file", icon: row.icon, appIcon: "", label: row.name, detail: listing ? "" : row.detail, trail: "", chevron: row.isDir })
       }
     } else if (root.view === "actions") {
-      root.actionRows = Model.filterActions(Model.actionsFor(root.actionTarget), root.actionQuery)
+      root.actionRows = Model.filterActions(Model.actionsFor(root.actionTarget, root.tr), root.actionQuery, root.tr)
       for (var j = 0; j < root.actionRows.length; j++) {
         var action = root.actionRows[j]
         displayModel.append({ rowKind: "action", icon: action.icon, appIcon: "", label: action.label, detail: "", trail: action.shortcut, chevron: action.submenu })
       }
     } else {
-      root.appRows = Model.filterApps(root.apps, root.actionQuery)
+      root.appRows = Model.filterApps(root.apps, root.actionQuery, root.tr)
       for (var k = 0; k < root.appRows.length; k++) {
         var app = root.appRows[k]
-        displayModel.append({ rowKind: "app", icon: "", appIcon: app.icon, label: app.name, detail: "", trail: app.isDefault ? "Default" : "", chevron: false })
+        displayModel.append({ rowKind: "app", icon: "", appIcon: app.icon, label: app.name, detail: "", trail: app.isDefault ? strings.t("apps.defaultBadge", "Default") : "", chevron: false })
       }
     }
 
@@ -494,7 +503,7 @@ Item {
       root.trashConfirmOpen = true
       return
     }
-    var command = Model.commandFor(id, item, { home: root.home })
+    var command = Model.commandFor(id, item, { home: root.home, tr: root.tr })
     if (!command) return
     root.dismiss()
     Util.execArgv(command)
@@ -766,7 +775,7 @@ Item {
       trashProc.target = null
       if (!target) return
       if (exitCode === 0) root.trashed(target)
-      else Util.execArgv(["omarchy-notification-send", "-u", "normal", "Could not move to Trash", target.name])
+      else Util.execArgv(["omarchy-notification-send", "-u", "normal", strings.t("notification.trashFailed", "Could not move to Trash"), target.name])
     }
   }
 
@@ -824,8 +833,8 @@ Item {
           anchors.fill: parent
           opened: root.trashConfirmOpen
           z: 10
-          message: "Move “" + ((root.trashTarget && root.trashTarget.name) || "") + "” to the Trash?"
-          confirmText: "Trash"
+          message: strings.t("trash.confirmMessage", "Move “%1” to the Trash?").arg((root.trashTarget && root.trashTarget.name) || "")
+          confirmText: strings.t("trash.confirmButton", "Trash")
           background: root.background
           foreground: root.foreground
           scrim: root.scrim
@@ -852,6 +861,7 @@ Item {
       }
       SettingsView {
         id: settingsView
+        strings: strings
         fontFamily: root.fontFamily
         objectName: "filesSettings"
         visible: root.settingsVisible
@@ -869,6 +879,7 @@ Item {
         }
       }
       Preview {
+        strings: strings
         fontFamily: root.fontFamily
         visible: root.showPreview
         active: root.opened && root.showPreview && !root.trashConfirmOpen
@@ -901,14 +912,14 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             iconText: "󰒓"
-            tooltipText: "Files settings"
+            tooltipText: strings.t("settings.title", "Files settings")
             onClicked: root.flipSettings()
           }
 
           readonly property string prefix: {
             if (!root.filterText) return ""
             if (root.view === "actions") return root.actionTarget ? root.actionTarget.name + " › " : ""
-            if (root.view === "apps") return root.actionTarget ? root.actionTarget.name + " › Open With › " : ""
+            if (root.view === "apps") return root.actionTarget ? strings.t("header.appsPrefix", "%1 › Open With ›").arg(root.actionTarget.name) + " " : ""
             return root.scope && !root.pathMode ? Model.basename(root.scope) + " › " : ""
           }
 
@@ -963,7 +974,7 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
               x: root.filterText ? filterBox.offset : 0
               textFormat: Text.PlainText
-              text: root.filterText || Model.headerPlaceholder(root.view, root.scope, root.actionTarget ? root.actionTarget.name : "")
+              text: root.filterText || Model.headerPlaceholder(root.view, root.scope, root.actionTarget ? root.actionTarget.name : "", root.tr)
               color: root.foreground
               opacity: root.filterText ? 1 : 0.58
               font.family: root.fontFamily
@@ -1191,11 +1202,11 @@ Item {
             Text {
               textFormat: Text.PlainText
               text: {
-                if (emptyState.waitingForIndex) return "Indexing your files…"
-                if (root.filterText) return "No matches for “" + root.filterText + "”"
-                if (root.view === "apps") return "No applications for this file"
-                if (root.scope) return "This folder is empty"
-                return "Nothing here yet"
+                if (emptyState.waitingForIndex) return strings.t("empty.indexing", "Indexing your files…")
+                if (root.filterText) return strings.t("empty.noMatches", "No matches for “%1”").arg(root.filterText)
+                if (root.view === "apps") return strings.t("empty.noApps", "No applications for this file")
+                if (root.scope) return strings.t("empty.folderEmpty", "This folder is empty")
+                return strings.t("empty.nothingHere", "Nothing here yet")
               }
               color: root.foreground
               opacity: 0.7
@@ -1220,7 +1231,7 @@ Item {
             text: Model.footerStatus({
               view: root.view, query: root.query, scope: root.scope, count: root.resultRows.length,
               limit: root.resultLimit, indexing: root.indexing, hasIndex: root.hasIndex
-            })
+            }, root.tr)
             color: root.foreground
             opacity: 0.52
             font.family: root.fontFamily
@@ -1235,7 +1246,7 @@ Item {
             anchors.leftMargin: Style.space(12)
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight
-            text: displayModel.count > 0 ? Model.footerHint(root.view, root.currentItem) : ""
+            text: displayModel.count > 0 ? Model.footerHint(root.view, root.currentItem, root.tr) : ""
             color: root.foreground
             opacity: 0.52
             font.family: root.fontFamily
