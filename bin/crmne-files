@@ -11,7 +11,9 @@
 #
 # The rest comes in the environment, never as arguments: CRMNE_FILES_QUERY
 # holds the query, CRMNE_FILES_FOLDER the folder to search or list, and
-# CRMNE_FILES_PATH the file apps looks up. Process arguments can be read by
+# CRMNE_FILES_PATH the file apps looks up. CRMNE_FILES_INCLUDE lists, one per
+# line, what the index and folder lists include beyond plain files and
+# folders: hidden, gitignored, symlinks. Process arguments can be read by
 # other users on the same machine, a process's environment only by its owner,
 # so none of these reaches the command line of this script or of anything it
 # runs.
@@ -23,12 +25,25 @@ set -uo pipefail
 umask 077
 
 # Folders skipped by name anywhere under $HOME, on top of hidden files and
-# everything .gitignore already excludes. Edit to taste.
+# everything .gitignore excludes unless the settings include them.
 EXCLUDES=(go Android)
 if [[ ${CRMNE_FILES_EXCLUDES+x} ]]; then
   EXCLUDES=()
   while IFS= read -r name; do [[ -z $name ]] || EXCLUDES+=("$name"); done <<<"$CRMNE_FILES_EXCLUDES"
 fi
+
+# Hidden entries, files a .gitignore excludes, and symbolic links are skipped
+# unless the settings include them. Hidden entries never include .git.
+INCLUDE=() included=""
+while IFS= read -r name; do
+  case $name in
+    hidden) INCLUDE+=(--hidden --exclude .git) ;;
+    gitignored) INCLUDE+=(--no-ignore-vcs) ;;
+    symlinks) INCLUDE+=(--type l) ;;
+    *) continue ;;
+  esac
+  included+="-$name"
+done < <(printf '%s\n' "${CRMNE_FILES_INCLUDE:-}" | LC_ALL=C sort -u)
 
 # Results returned for one search, and children shown for one folder.
 LIMIT=200
@@ -51,6 +66,7 @@ index="$cache_dir/index"
 if [[ ${CRMNE_FILES_EXCLUDES+x} ]]; then
   index="$index-excludes-$(printf '%s' "$CRMNE_FILES_EXCLUDES" | sha256sum | cut -c1-16)"
 fi
+index+=$included
 
 build_index() {
   mkdir -p "$cache_dir" || return 1
@@ -80,7 +96,7 @@ build_index() {
   # the index is one path per line. gawk reads each time itself, so no file
   # name lands on a command line the way it would through xargs stat.
   cd "$root" || return 1
-  fd --type f --type d "${excludes[@]}" --print0 . |
+  fd --type f --type d "${INCLUDE[@]}" "${excludes[@]}" --print0 . |
     gawk -l filefuncs 'BEGIN { RS = "\0"; ORS = "\0" } stat($0, st) == 0 { print st["mtime"] "\t" $0 }' |
     LC_ALL=C sort -z -t $'\t' -k1,1rn |
     gawk 'BEGIN { RS = "\0"; ORS = "\n" }
@@ -152,7 +168,7 @@ list() {
   cd "$dir" || exit 4
   local excludes=() name
   for name in "${EXCLUDES[@]}"; do excludes+=(--exclude "$name"); done
-  children --type d --type f "${excludes[@]}" |
+  children --type d --type f "${INCLUDE[@]}" "${excludes[@]}" |
     head -n "$LIST_LIMIT" |
     gawk '{ print ENVIRON["CRMNE_FILES_PREFIX"] $0 }'
 }

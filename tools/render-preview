@@ -57,7 +57,7 @@ SHELL = OMARCHY / "shell"
 THEMES = OMARCHY / "themes"
 REAL_HOME = Path.home()
 
-THEME, WALLPAPER = "nord", "1-city-view.webp"
+THEME, WALLPAPER = "nord", "0-city-view.webp"
 # The stock nord theme asks Neovim for nordfox from nightfox.nvim. When that
 # package is not installed, use nord.nvim, the same palette, rather than
 # download anything.

@@ -75,10 +75,12 @@ ShellRoot {
       folder.text = Quickshell.env("FILES_TEST_HOME")
       findChild(settings, "excludedFolders").text = "ignored, build"
       settings.previewEnabled = false
+      settings.includeValues = ["gitignored"]
       settings.save()
       tryCompare(settings, "saving", false, 4000)
       tryCompare(settings, "message", "Settings saved.", 4000)
       compare(files.preferences.excludes.join(","), "ignored,build")
+      compare(files.preferences.include.join(","), "gitignored")
       wait(250)
       files.flipSettings()
       tryCompare(files, "settingsVisible", false, 1000)

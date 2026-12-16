@@ -145,7 +145,8 @@ once the name you type starts with a dot.
 
 Click the settings icon inside the overlay to flip to its settings view. Back
 returns to the same search and selection. Settings include the search folder,
-comma-separated exclusion patterns, opening shortcut, and a preview toggle.
+comma-separated exclusion patterns, whether to also index hidden files,
+git-ignored files and symbolic links, opening shortcut, and a preview toggle.
 Use **Rebuild search index** to refresh the saved search configuration.
 
 Settings are stored in `~/.config/crmne-files/settings.json` (or under
@@ -219,7 +220,7 @@ through its shortcut.
 |---|---|---|
 | Open | `↵` | everything, folders in your default file manager |
 | Open With… | | everything, lists the apps registered for the file type |
-| Show in Files | `Ctrl ↵` | everything |
+| Show in Files | `Ctrl ↵` | Select the item via FileManager1 or open its folder in your default file manager |
 | Open in Editor | `Ctrl E` | folders, code, and text, with your Omarchy editor |
 | Open Terminal Here | `Ctrl T` | everything, files open their folder |
 | Copy Path | `Ctrl C` | everything, when no text in the search is selected |
@@ -237,6 +238,10 @@ Searching 400,000 paths has to be instant, so the plugin keeps an index:
 
 - `fd` lists every file and folder under `~`, skipping hidden files, anything
   your `.gitignore` files exclude, and folders named `go` or `Android`.
+  **Include hidden files** in the settings can add hidden files (never `.git`
+  folders), git-ignored files such as build output, and symbolic links. Add
+  `node_modules`, `vendor` or `.cache` to the exclusions to keep the index
+  small.
 - The list is sorted newest first and saved to `~/.cache/crmne-files/index`.
 - Each keystroke runs `fzf --filter` over it, 50 ms after you stop typing.
   Ties go to the more recent file.

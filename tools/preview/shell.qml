@@ -165,7 +165,7 @@ ShellRoot {
     // One more beat once the results are in, for the preview to load.
     if (!primed) { primed = true; settle.start(); return }
     if (kind === "settings" && !files.settingsVisible) {
-      files.preferences = {root: "/home/demo", excludes: ["go", "Android"], shortcut: "SUPER + CTRL + ALT + SPACE", preview: true}
+      files.preferences = {root: "/home/demo", excludes: ["go", "Android"], shortcut: "SUPER + CTRL + ALT + SPACE", preview: true, include: []}
       files.flipSettings()
       settle.start()
       return

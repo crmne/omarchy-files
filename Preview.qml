@@ -7,6 +7,20 @@ import "FilesModel.js" as Model
 
 Item {
   id: root
+  Commons.Translations { id: defaultStrings; directory: Qt.resolvedUrl("i18n") }
+  property var strings: defaultStrings
+  readonly property var tr: ({
+    catalog: root.strings.strings,
+    t: function(key, fallback) { return root.strings.t(key, fallback) },
+    tn: function(key, count, fallback) { return root.strings.tn(key, count, fallback) },
+    formatNumber: function(value, decimals) { return Commons.I18n.formatNumber(value, decimals) }
+  })
+  function formatKey(key, args, fallback) {
+    var text = key ? root.strings.t(key, fallback || "") : (fallback || "")
+    var list = args || []
+    for (var i = 0; i < list.length; i++) text = text.arg(list[i])
+    return text
+  }
   property string fontFamily: Style.font.menuFamily
   property string helper: ""
   property string path: ""
@@ -42,7 +56,8 @@ Item {
   property int serial: 0
   property int page: 1
   property real position: 0
-  property string playbackError: ""
+  property bool playbackFailed: false
+  readonly property string playbackError: playbackFailed ? root.strings.t("preview.audioPlaybackFailed", "Audio preview could not be played.") : ""
   property bool stoppingAudio: false
   function stamp(seconds) {
     seconds = Math.max(0, Math.floor(seconds || 0))
@@ -54,7 +69,7 @@ Item {
   }
   function playAudio() {
     if (!root.active || audio.running || !root.result.audio) return
-    playbackError = ""
+    playbackFailed = false
     stoppingAudio = false
     audio.environment = {CRMNE_FILES_PATH: path, CRMNE_FILES_ROOT: searchRoot, CRMNE_FILES_POSITION: String(position)}
     audio.running = true
@@ -66,7 +81,7 @@ Item {
   }
   function refresh(reset) {
     stopAudio()
-    if (reset !== false) { page = 1; position = 0; playbackError = "" }
+    if (reset !== false) { page = 1; position = 0; playbackFailed = false }
     serial++
     result = ({})
     if (reader.running) reader.running = false
@@ -102,8 +117,8 @@ Item {
         if (reply.ok) {
           root.result = reply.result.unchanged && root.cache[key] ? root.cache[key] : reply.result
           root.remember(key, root.result)
-        } else root.result = {message: reply.error || "Preview unavailable."}
-      } catch (e) { root.result = {message: "Preview unavailable or exceeded its limits."} }
+        } else root.result = {messageKey: reply.errorKey || "preview.unavailable", messageArgs: reply.errorArgs || [], message: reply.error || root.strings.t("preview.unavailable", "Preview unavailable.")}
+      } catch (e) { root.result = {messageKey: "preview.unavailableOrLimit", message: root.strings.t("preview.unavailableOrLimit", "Preview unavailable or exceeded its limits.")} }
     }
   }
   Process {
@@ -112,7 +127,7 @@ Item {
     command: ["timeout", "-k", "1", "40", root.helper, "play"]
     stdout: StdioCollector { id: playbackOutput }
     onExited: function(code) {
-      if (code !== 0 && root.active && !root.stoppingAudio) root.playbackError = "Audio preview could not be played."
+      if (code !== 0 && root.active && !root.stoppingAudio) root.playbackFailed = true
     }
   }
   Component.onDestruction: stopAudio()
@@ -121,14 +136,14 @@ Item {
     anchors.fill: parent
     anchors.leftMargin: Style.spacing.lg
     spacing: Style.spacing.md
-    Text { font.family: root.fontFamily; width: parent.width; text: root.result.name || "Preview"; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Commons.Color.menu.text; font.pixelSize: Style.font.heading }
-    Text { font.family: root.fontFamily; width: parent.width; text: root.result.size !== undefined ? Model.sizeLabel(root.result.size) + "\n" + root.result.modified : ""; color: Commons.Color.menu.text; opacity: 0.65; font.pixelSize: Style.font.caption }
+    Text { font.family: root.fontFamily; width: parent.width; text: root.result.name || root.strings.t("preview.title", "Preview"); textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Commons.Color.menu.text; font.pixelSize: Style.font.heading }
+    Text { font.family: root.fontFamily; width: parent.width; text: root.result.size !== undefined ? Model.sizeLabel(root.result.size, root.tr) + "\n" + root.result.modified : ""; color: Commons.Color.menu.text; opacity: 0.65; font.pixelSize: Style.font.caption }
     Image { visible: !!root.result.image; width: parent.width; height: Math.min(width, root.height - Style.space(230)); fillMode: Image.PreserveAspectFit; source: root.result.image || ""; sourceSize.width: 512; sourceSize.height: 512; asynchronous: true }
     Row {
       visible: root.result.kind === "pdf"
       spacing: Style.spacing.sm
       Button { fontFamily: root.fontFamily; text: "‹"; enabled: root.page > 1; onClicked: { root.page--; root.refresh(false) } }
-      Text { font.family: root.fontFamily; text: "Page " + root.page + " / " + (root.result.pages || "?"); color: Commons.Color.menu.text; font.pixelSize: Style.font.body; anchors.verticalCenter: parent.verticalCenter }
+      Text { font.family: root.fontFamily; text: root.strings.t("preview.pageOf", "Page %1 / %2").arg(Commons.I18n.formatNumber(root.page)).arg(root.result.pages !== undefined ? Commons.I18n.formatNumber(root.result.pages) : "?"); color: Commons.Color.menu.text; font.pixelSize: Style.font.body; anchors.verticalCenter: parent.verticalCenter }
       Button { fontFamily: root.fontFamily; text: "›"; enabled: root.page < (root.result.pages || 1); onClicked: { root.page++; root.refresh(false) } }
     }
     Column {
@@ -145,10 +160,10 @@ Item {
       Button {
         visible: root.result.audio === true
         fontFamily: root.fontFamily
-        text: audio.running ? "Stop audio" : "Play audio (up to 30 s)"
+        text: audio.running ? root.strings.t("preview.stopAudio", "Stop audio") : root.strings.t("preview.playAudio", "Play audio (up to 30 s)")
         onClicked: audio.running ? root.stopAudio() : root.playAudio()
       }
-      Text { font.family: root.fontFamily; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: root.playbackError || (root.result.kind === "video" ? "Drag to preview another frame. Enter opens the full video." : "Playback starts only when you press Play."); color: Commons.Color.menu.text; opacity: 0.65; font.pixelSize: Style.font.caption }
+      Text { font.family: root.fontFamily; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: root.playbackError || (root.result.kind === "video" ? root.strings.t("preview.videoHint", "Drag to preview another frame. Enter opens the full video.") : root.strings.t("preview.audioHint", "Playback starts only when you press Play.")); color: Commons.Color.menu.text; opacity: 0.65; font.pixelSize: Style.font.caption }
     }
     Flickable {
       visible: root.result.kind === "text"
@@ -157,6 +172,6 @@ Item {
       contentHeight: contents.implicitHeight
       Text { font.family: root.fontFamily; id: contents; width: parent.width; text: root.result.tokens ? root.highlighted() : root.result.text || ""; textFormat: root.result.tokens ? Text.StyledText : Text.PlainText; wrapMode: Text.WrapAnywhere; color: Commons.Color.menu.text;  font.pixelSize: Style.font.caption }
     }
-    Text { font.family: root.fontFamily; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: root.result.truncated ? "First 16 KiB shown." : root.result.message || (reader.running ? "Loading…" : ""); color: Commons.Color.menu.text; opacity: 0.65; font.pixelSize: Style.font.caption }
+    Text { font.family: root.fontFamily; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: root.result.truncated ? root.strings.t("preview.truncated", "First 16 KiB shown.") : ((root.result.messageKey || root.result.message) ? root.formatKey(root.result.messageKey, root.result.messageArgs, root.result.message) : (reader.running ? root.strings.t("preview.loading", "Loading…") : "")); color: Commons.Color.menu.text; opacity: 0.65; font.pixelSize: Style.font.caption }
   }
 }

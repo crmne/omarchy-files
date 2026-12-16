@@ -163,6 +163,13 @@ class SupportTests(unittest.TestCase):
             saved=support.save(cfg)
         self.assertEqual(saved['shortcut'],support.DEFAULT_SHORTCUT)
         self.assertEqual(support.settings_path().stat().st_mode & 0o777,0o600)
+    def test_include_is_empty_unless_saved_and_rejects_unknown_kinds(self):
+        self.assertEqual(support.validate({'root':str(self.home)})['include'],[])
+        cfg=support.defaults();cfg['root']=str(self.home);cfg['include']=['symlinks','gitignored']
+        self.assertEqual(support.save(cfg)['include'],['gitignored','symlinks'])
+        self.assertEqual(support.load()['include'],['gitignored','symlinks'])
+        for bad in [['everything'],'hidden']:
+            with self.assertRaises(ValueError): support.validate({'root':str(self.home),'include':bad})
     def test_shortcut_rejects_injection(self):
         for value in ['SUPER + SPACE"); os.execute("bad")','SUPER + SUPER + P','ALT + UNKNOWN']:
             with self.assertRaises(ValueError): support.shortcut(value)
@@ -194,5 +201,18 @@ class SupportTests(unittest.TestCase):
             return ''
         with patch.object(support,'hypr',hypr),self.assertRaises(ValueError):support.apply_shortcut('SUPER + P')
         self.assertEqual(before,p.read_bytes());self.assertFalse(p.with_name('crmne-files.lua').exists())
+    def test_translation_keys_on_messages_and_errors(self):
+        outside=self.preview(Path('/etc/passwd'))['result']
+        self.assertEqual(outside['messageKey'],'preview.outsideRoot')
+        saved=subprocess.run([str(HELPER),'save'],input=json.dumps(dict(root='/no/such/folder')),
+                             capture_output=True,text=True,timeout=8,env=os.environ)
+        self.assertNotEqual(saved.returncode,0)
+        reply=json.loads(saved.stdout)
+        self.assertFalse(reply['ok'])
+        self.assertEqual(reply['errorKey'],'settings.error.searchLocation')
+        p=self.home/'bad.svg';p.write_text('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>')
+        svg_bad=self.preview(p)
+        self.assertFalse(svg_bad['ok'])
+        self.assertEqual(svg_bad['errorKey'],'preview.svgActiveContent')
 
 if __name__=='__main__':unittest.main()

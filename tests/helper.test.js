@@ -141,3 +141,35 @@ test("exclusions apply to both indexes and browsing, and cached paths stay priva
     for (const name of fs.readdirSync(cache)) assert.equal(fs.statSync(path.join(cache,name)).mode & 0o077, 0)
   } finally { fs.rmSync(box.dir, {recursive:true, force:true}) }
 })
+
+test("hidden files, git-ignored files and symbolic links are included only when the settings ask", () => {
+  const box = sandbox()
+  try {
+    execFileSync("git", ["init", "--quiet", box.root])
+    fs.writeFileSync(path.join(box.root, ".gitignore"), "notes.md\n")
+    fs.mkdirSync(path.join(box.root, ".config"))
+    fs.writeFileSync(path.join(box.root, ".config", "app.conf"), "")
+    fs.symlinkSync(path.join(box.root, "Downloads"), path.join(box.root, "Downloads link"))
+    const plain = { ...box.env, CRMNE_FILES_EXCLUDES: "" }
+    const search = include => {
+      const env = { ...plain, CRMNE_FILES_INCLUDE: include }
+      execFileSync(HELPER, ["--root", box.root, "index"], { env })
+      return run(HELPER, ["--root", box.root, "search"], { env })
+    }
+    const list = include =>
+      run(HELPER, ["--root", box.root, "list"], { env: { ...plain, CRMNE_FILES_INCLUDE: include, CRMNE_FILES_FOLDER: "Downloads" } })
+
+    const skipped = search("")
+    for (const row of ["Downloads/notes.md", ".config/app.conf", "Downloads link"]) assert.ok(!skipped.includes(row), row)
+    assert.deepEqual(list(""), [])
+
+    assert.ok(search("gitignored").includes("Downloads/notes.md"))
+    assert.deepEqual(list("gitignored"), ["Downloads/notes.md"])
+    const hidden = search("hidden")
+    assert.ok(hidden.includes(".config/app.conf"))
+    assert.ok(!hidden.some(row => row.startsWith(".git/")), "never .git")
+    assert.ok(search("symlinks").includes("Downloads link"))
+    // Each combination keeps its own index, so going back is not served stale paths.
+    assert.ok(!run(HELPER, ["--root", box.root, "search"], { env: { ...plain, CRMNE_FILES_INCLUDE: "" } }).includes("Downloads/notes.md"))
+  } finally { fs.rmSync(box.dir, { recursive: true, force: true }) }
+})
