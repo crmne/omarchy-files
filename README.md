@@ -86,7 +86,8 @@ shortcut; add the binding above yourself, or configure it in the overlay setting
 
 ## Requirements
 
-- Omarchy Quattro with its Quickshell-based shell.
+- Omarchy 4.5 or newer. Files 1.6.0 and later use the shell's translations,
+  which Omarchy 4.0 does not have: stay on Files 1.5.1 there.
 - System Python (`/usr/bin/python3`) and `python-pillow` for image thumbnails.
 - Optional preview tools: `neovim` for syntax highlighting, `poppler`
   (`pdfinfo`/`pdftoppm`) for PDFs, `ffmpeg` (`ffprobe`/`ffplay`) for media,
